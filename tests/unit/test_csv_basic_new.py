@@ -108,6 +108,25 @@ def test_widens_past_seven_options(tmp_path):
     assert rows[0]["isOption9Correct"] == "Yes"
 
 
+def test_mcq_without_a_correct_answer_marks_every_option_no(tmp_path):
+    data = {"questions": {"Multiple Choice Question": [
+        {"question_id": "m", "question_text": "q",
+         "options": [{"index": 0, "text": "a"}, {"index": 1, "text": "b"}]},
+    ]}}
+    _, rows = read_csv(generate_csv_basic_new, data, tmp_path)
+    assert options(rows[0], 2) == [("a", "No"), ("b", "No")]
+
+
+def test_unknown_question_type_keeps_its_name_and_has_no_options(tmp_path):
+    data = {"questions": {"Essay Question": [
+        {"question_id": "e", "question_text": "Discuss."},
+    ]}}
+    _, rows = read_csv(generate_csv_basic_new, data, tmp_path)
+    assert rows[0]["QuestionType"] == "Essay Question"
+    assert rows[0]["Question"] == "Discuss."
+    assert options(rows[0], 1) == [("", "")]
+
+
 def test_empty_assessment_writes_header_only(tmp_path):
     headers, rows = read_csv(generate_csv_basic_new, {"questions": {}}, tmp_path)
     assert len(headers) == 3 + 2 * 7

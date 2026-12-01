@@ -1118,6 +1118,7 @@ async def update_assessment_v1(
     }
 
 SUPPORTED_FORMATS = {"csv", "csv_basic", "csv_basic_new", "json", "pdf", "docx"}
+CSV_MEDIA_TYPE = "text/csv"
 
 @api_v1_router.get(
     "/download/{job_id}",
@@ -1174,17 +1175,17 @@ async def download_assessment_v1(
     if format == "csv":
         path = tmp_dir / f"{job_id}_assessment_v2.csv"
         generate_csv_v2(assessment_json, path)
-        return FileResponse(path, filename=f"{job_id}_assessment.csv", media_type="text/csv")
+        return FileResponse(path, filename=f"{job_id}_assessment.csv", media_type=CSV_MEDIA_TYPE)
 
     elif format == "csv_basic":
         path = tmp_dir / f"{job_id}_assessment_basic.csv"
         generate_csv_basic(assessment_json, path)
-        return FileResponse(path, filename=f"{job_id}_assessment_basic.csv", media_type="text/csv")
+        return FileResponse(path, filename=f"{job_id}_assessment_basic.csv", media_type=CSV_MEDIA_TYPE)
 
     elif format == "csv_basic_new":
         path = tmp_dir / f"{job_id}_assessment_basic_new.csv"
         generate_csv_basic_new(assessment_json, path)
-        return FileResponse(path, filename=f"{job_id}_assessment_basic_new.csv", media_type="text/csv")
+        return FileResponse(path, filename=f"{job_id}_assessment_basic_new.csv", media_type=CSV_MEDIA_TYPE)
 
     elif format == "json":
         path = tmp_dir / f"{job_id}_assessment_v2.json"
