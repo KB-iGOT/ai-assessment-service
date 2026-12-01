@@ -8,13 +8,15 @@ output (`normalize_assessment` with the option-index rebase, then answer
 balancing), the save, the cleanup and the completion event.
 """
 
+import uuid
+
 import pytest
 
 from assessment import worker_service as ws
 from assessment.questions import BUCKET_MCQ
 from factories import make_options, mcq
 
-JOB = "do_1_abcd1234_user-1"
+JOB = "3f2b8c1e-5d4a-4e6f-9a7b-1c2d3e4f5a6b"
 
 
 class FakeStorage:
@@ -143,6 +145,11 @@ async def test_llm_output_is_rebased_balanced_and_given_ids_before_saving(worker
     order = worker["calls"]["saved"]["assessment"]["question_order"]
 
     assert len(order) == 4 and all(order)
+    # Every generated question gets a `q_<uuid>` id, and the order lists them
+    # in the payload's own sequence.
+    ids = [q["question_id"] for q in questions]
+    assert all(qid.startswith("q_") and str(uuid.UUID(qid[2:])) == qid[2:] for qid in ids)
+    assert order == ids
     for i, q in enumerate(questions):
         # 1-based options moved to 0-based, and the same option is still correct.
         assert [o["index"] for o in q["options"]] == [0, 1, 2, 3]

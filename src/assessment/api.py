@@ -2,6 +2,7 @@ import os
 import shutil
 import tempfile
 import logging
+import uuid
 import json
 from pathlib import Path
 from typing import List, Optional
@@ -11,8 +12,8 @@ from fastapi.openapi.utils import get_openapi
 from contextlib import asynccontextmanager
 
 from .db import (
-    init_db, close_db, create_job, get_assessment_status, find_job_by_prefix,
-    create_completed_job, get_user_assessments_history,
+    init_db, close_db, create_job, get_assessment_status, find_own_job,
+    find_template_by_signature, create_completed_job, get_user_assessments_history,
     save_edited_assessment, get_audit_trail,
 )
 from .config import INTERACTIVE_COURSES_PATH
@@ -373,20 +374,28 @@ async def generate_v1(
     else:
         base_id = "custom_upload"
         
-    composite_id = f"{base_id}_{param_hash}" # This is the "Shared Signature"
-    
-    # V2 Logic: User-Specific IDs to allow private editing
-    # Format: {Shared_Signature}_{User_ID}
-    # But we fallback to Shared_Signature lookup for cache hits
-    
-    user_job_id = f"{composite_id}_{user_id}"
-
-    logger.info(f"[{user_job_id}] Generate request | user={user_id} | type={assessment_type} | courses={c_ids} | questions={total_questions} | language={language} | difficulty={difficulty or difficulty_plan} | force={force}")
+    # The "Shared Signature" — the cache key. Identical requests share it,
+    # whoever makes them. It is stored in its own column, not in the job id.
+    signature = f"{base_id}_{param_hash}"
 
     # --- 3. Check Status (V2 Logic: Clone or Generate) ---
 
-    # A. Check if THIS user already has this job
-    existing_own = await get_assessment_status(user_job_id)
+    # A. Check if THIS user already has this job. Rows created before job ids
+    #    became UUIDs were keyed f"{signature}_{user_id}"; the direct lookup on
+    #    that id still finds one whose signature could not be backfilled.
+    existing_own = await find_own_job(signature, user_id)
+    if not existing_own:
+        legacy = await get_assessment_status(f"{signature}_{user_id}")
+        if legacy and _owns(legacy, user_id):
+            existing_own = legacy
+
+    # Each job gets an opaque UUID. A user's existing job for this signature
+    # keeps its id, so regenerating (force, or after a failure) replaces it in
+    # place exactly as it did when the id was derived from the signature.
+    user_job_id = existing_own["course_id"] if existing_own else str(uuid.uuid4())
+
+    logger.info(f"[{user_job_id}] Generate request | user={user_id} | signature={signature} | type={assessment_type} | courses={c_ids} | questions={total_questions} | language={language} | difficulty={difficulty or difficulty_plan} | force={force}")
+
     if existing_own and not force:
         status = existing_own['status']
         if status == 'COMPLETED':
@@ -404,7 +413,7 @@ async def generate_v1(
 
     # B. If not found (or forced), check if a TEMPLATE exists (Shared Cache)
     if not force:
-        template = await find_job_by_prefix(composite_id)
+        template = await find_template_by_signature(signature)
         if template:
             logger.info(f"[{user_job_id}] Cloning from template {template['course_id']} for user {user_id}")
             t_meta = template['metadata']
@@ -415,7 +424,9 @@ async def generate_v1(
             # `assessment_data` is the original by definition.
             t_data = template['ai_original_data'] or template['assessment_data']
             t_usage = template['token_usage']
-            await create_completed_job(user_job_id, user_id, t_meta, t_data, t_usage)
+            user_job_id = await create_completed_job(
+                user_job_id, user_id, t_meta, t_data, t_usage, signature=signature,
+            )
             logger.info(f"[{user_job_id}] Clone complete")
             return {
                 "message": "Assessment cloned from cache",
@@ -454,7 +465,9 @@ async def generate_v1(
         **scenario_difficulty,
     } if is_scenario else {}
     initial_metadata["config"].update(scenario_fields)
-    await create_job(user_job_id, user_id=user_id, metadata=initial_metadata)
+    user_job_id = await create_job(
+        user_job_id, user_id=user_id, metadata=initial_metadata, signature=signature,
+    )
     logger.info(f"[{user_job_id}] Job created in DB with status PENDING")
 
     saved_files = []
@@ -746,8 +759,10 @@ def _owns(row: Dict, user_id: str) -> bool:
 
     `user_id` is nullable for v1 compatibility, so the earliest assessments have
     no owner recorded. Their owner is still recoverable without touching stored
-    data: `course_id` has always been built as f"{composite_id}_{user_id}" (see
-    `generate_assessment`), so a legacy row belongs to whoever's id it ends with.
+    data: until job ids became UUIDs, `course_id` was built as
+    f"{signature}_{user_id}" (see `generate_assessment`), so a legacy row
+    belongs to whoever's id it ends with. Every row created since records
+    `user_id`, so this fallback only ever applies to those legacy rows.
 
     This grants no access that did not already exist — a caller can only match a
     row whose id ends with their own authenticated user id, which is precisely

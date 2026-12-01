@@ -179,6 +179,9 @@ async def process_job(payload: Dict[str, Any]):
             assessment,
             default_provenance=PROV_AI_GENERATED,
             rebase_option_indexes=True,
+            # Every generated question gets a `q_<uuid>` id here, whichever
+            # path produced it (single call, batches, top-ups, scenario).
+            mint_question_ids=True,
         )
         # Must follow the rebase (it needs zero-based indexes) and precede the
         # save, so the stored copy and the `ai_original_data` audit copy match.
