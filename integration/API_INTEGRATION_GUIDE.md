@@ -967,11 +967,17 @@ curl --location 'https://portal.uat.karmayogibharat.net/api/ai/assessments/v1/do
   --header 'Authorization: bearer <kong_jwt_credential>' \
   --output assessment.csv
 
-# CSV Basic (MCQ only, SR/Question/Option columns, TRUE/FALSE correctness, max 6 options)
+# CSV Basic (MCQ only, SR/Question/Option columns, TRUE/FALSE correctness)
 curl --location 'https://portal.uat.karmayogibharat.net/api/ai/assessments/v1/download/<job_id>?format=csv_basic' \
   --header 'x-authenticated-user-token: <keycloak_jwt>' \
   --header 'Authorization: bearer <kong_jwt_credential>' \
   --output assessment_basic.csv
+
+# CSV Basic New (all question types, QuestionNo/QuestionType/Question/Option columns, no QuestionTagging)
+curl --location 'https://portal.uat.karmayogibharat.net/api/ai/assessments/v1/download/<job_id>?format=csv_basic_new' \
+  --header 'x-authenticated-user-token: <keycloak_jwt>' \
+  --header 'Authorization: bearer <kong_jwt_credential>' \
+  --output assessment_basic_new.csv
 
 # JSON
 curl ... ?format=json --output assessment.json
@@ -995,7 +1001,7 @@ curl --location 'https://portal.uat.karmayogibharat.net/apis/proxies/v8/ai/asses
 
 | Parameter | Required | Accepted Values | Description |
 |---|---|---|---|
-| `format` | Yes | `csv`, `csv_basic`, `json`, `pdf`, `docx` | Output file format. `csv_basic` includes MCQ questions only (single and multi-answer), with columns `SR`, `Question`, `Option1`–`Option6`, `IsOption1Correct`–`IsOption6Correct`. Correctness values are `TRUE`/`FALSE`. No `QuestionType` or `QuestionTagging` columns. |
+| `format` | Yes | `csv`, `csv_basic`, `csv_basic_new`, `json`, `pdf`, `docx` | Output file format. `csv_basic` includes MCQ questions only (single and multi-answer), with columns `SR`, `Question`, `Option1`–`OptionN`, `IsOption1Correct`–`IsOptionNCorrect` (N is at least 7, wider if a question has more options). Correctness values are `TRUE`/`FALSE`. No `QuestionType` or `QuestionTagging` columns. `csv_basic_new` includes every question type, with columns `QuestionNo`, `QuestionType`, `Question`, `Option1`–`OptionN`, `isOption1Correct`–`isOptionNCorrect` (no `QuestionTagging`): MCQ and True/False use `Yes`/`No`; MTF puts the left item in `OptionN` and the right item in `isOptionNCorrect`; FTB puts each answer in `OptionN` tagged `Blank1`, `Blank2`, … |
 
 #### Response
 

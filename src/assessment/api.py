@@ -20,7 +20,7 @@ from .storage import get_storage_service
 from .exporters import generate_pdf, generate_docx
 from .cleanup import start_cleanup_scheduler, stop_cleanup_scheduler
 from .events import stop_kafka_producer, send_request_event
-from .exporters_csv_v2 import generate_csv_v2, generate_csv_basic
+from .exporters_csv_v2 import generate_csv_v2, generate_csv_basic, generate_csv_basic_new
 from .questions import normalize_assessment, question_count
 from .validation import ValidationError, validate_assessment, _err
 from .editing import (
@@ -1117,18 +1117,20 @@ async def update_assessment_v1(
         "changes_recorded": len(result.events),
     }
 
-SUPPORTED_FORMATS = {"csv", "csv_basic", "json", "pdf", "docx"}
+SUPPORTED_FORMATS = {"csv", "csv_basic", "csv_basic_new", "json", "pdf", "docx"}
 
 @api_v1_router.get(
     "/download/{job_id}",
     summary="Download Assessment",
     description=(
         "Download a completed assessment in the specified format.\n\n"
-        "**Supported formats:** `csv`, `json`, `pdf`, `docx`\n\n"
+        "**Supported formats:** `csv`, `csv_basic`, `csv_basic_new`, `json`, `pdf`, `docx`\n\n"
         "**Authentication:** Pass JWT via `x-authenticated-user-token` header.\n\n"
         "**Ownership:** Only the user who generated the assessment can download it.\n\n"
         "**Examples:**\n"
         "- `GET /ai-assessments/v1/download/{job_id}?format=csv`\n"
+        "- `GET /ai-assessments/v1/download/{job_id}?format=csv_basic`\n"
+        "- `GET /ai-assessments/v1/download/{job_id}?format=csv_basic_new`\n"
         "- `GET /ai-assessments/v1/download/{job_id}?format=json`\n"
         "- `GET /ai-assessments/v1/download/{job_id}?format=pdf`\n"
         "- `GET /ai-assessments/v1/download/{job_id}?format=docx`"
@@ -1178,6 +1180,11 @@ async def download_assessment_v1(
         path = tmp_dir / f"{job_id}_assessment_basic.csv"
         generate_csv_basic(assessment_json, path)
         return FileResponse(path, filename=f"{job_id}_assessment_basic.csv", media_type="text/csv")
+
+    elif format == "csv_basic_new":
+        path = tmp_dir / f"{job_id}_assessment_basic_new.csv"
+        generate_csv_basic_new(assessment_json, path)
+        return FileResponse(path, filename=f"{job_id}_assessment_basic_new.csv", media_type="text/csv")
 
     elif format == "json":
         path = tmp_dir / f"{job_id}_assessment_v2.json"

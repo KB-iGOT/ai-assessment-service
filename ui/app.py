@@ -406,13 +406,14 @@ with tab_view:
         if status == "COMPLETED":
             # Downloads — token sent in header, not URL query param
             st.markdown("### 📥 Downloads")
-            d1, d2, d3, d4, d5 = st.columns(5)
+            d1, d2, d3, d4, d5, d6 = st.columns(6)
             for fmt, col, label, mime in [
-                ("csv",       d1, "Download CSV",       "text/csv"),
-                ("csv_basic", d2, "Download CSV Basic", "text/csv"),
-                ("json",      d3, "Download JSON",      "application/json"),
-                ("pdf",       d4, "Download PDF",       "application/pdf"),
-                ("docx",      d5, "Download DOCX",      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                ("csv",           d1, "Download CSV",           "text/csv"),
+                ("csv_basic",     d2, "Download CSV Basic",     "text/csv"),
+                ("csv_basic_new", d3, "Download CSV Basic New", "text/csv"),
+                ("json",          d4, "Download JSON",          "application/json"),
+                ("pdf",           d5, "Download PDF",           "application/pdf"),
+                ("docx",          d6, "Download DOCX",          "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
             ]:
                 try:
                     dl_resp = requests.get(
@@ -421,7 +422,7 @@ with tab_view:
                         headers=get_headers(),
                     )
                     if dl_resp.status_code == 200:
-                        ext = "csv" if fmt == "csv_basic" else fmt
+                        ext = "csv" if fmt.startswith("csv") else fmt
                         col.download_button(label, dl_resp.content, file_name=f"assessment_{job_id}_{fmt}.{ext}", mime=mime)
                     else:
                         col.error(f"{fmt.upper()} failed ({dl_resp.status_code})")
@@ -1298,12 +1299,13 @@ with tab_history:
                             st.success(f"Job {job_id} loaded! Switch to 'View & Edit Result' tab.")
                         
                         # Downloads — token sent in header, not URL query param
-                        dl_col1, dl_col2, dl_col3, dl_col4 = st.columns(4)
+                        dl_col1, dl_col2, dl_col3, dl_col4, dl_col5 = st.columns(5)
                         for fmt, col, label, mime in [
-                            ("csv",       dl_col1, "CSV",       "text/csv"),
-                            ("csv_basic", dl_col2, "CSV Basic", "text/csv"),
-                            ("pdf",       dl_col3, "PDF",       "application/pdf"),
-                            ("docx",      dl_col4, "DOCX",      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                            ("csv",           dl_col1, "CSV",           "text/csv"),
+                            ("csv_basic",     dl_col2, "CSV Basic",     "text/csv"),
+                            ("csv_basic_new", dl_col3, "CSV Basic New", "text/csv"),
+                            ("pdf",           dl_col4, "PDF",           "application/pdf"),
+                            ("docx",          dl_col5, "DOCX",          "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
                         ]:
                             try:
                                 dl_r = requests.get(
@@ -1312,7 +1314,7 @@ with tab_history:
                                     headers=get_headers(),
                                 )
                                 if dl_r.status_code == 200:
-                                    ext = "csv" if fmt == "csv_basic" else fmt
+                                    ext = "csv" if fmt.startswith("csv") else fmt
                                     col.download_button(f"Download {label}", dl_r.content, file_name=f"assessment_{job_id}_{fmt}.{ext}", mime=mime, key=f"dl_{fmt}_{job_id}")
                                 else:
                                     col.error(f"{label} failed ({dl_r.status_code})")

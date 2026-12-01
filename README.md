@@ -407,7 +407,8 @@ Converts the assessment JSON into downloadable documents.
 Generates CSV files in the iGot platform's 7-option import schema.
 
 - `generate_csv_v2()` — full 7-option schema with `QuestionType` / `QuestionTagging` columns, all question types, `Yes`/`No` correctness values
-- `generate_csv_basic()` — 6-option schema, **MCQ only** (single- and multi-answer); FTB, MTF and True/False are skipped entirely. Columns are `SR`, `Question`, `Option1`–`Option6`, `IsOption1Correct`–`IsOption6Correct`, with `TRUE`/`FALSE` correctness values
+- `generate_csv_basic()` — **MCQ only** (single- and multi-answer); FTB, MTF and True/False are skipped entirely. Columns are `SR`, `Question`, `Option1`–`OptionN`, `IsOption1Correct`–`IsOptionNCorrect` (N at least 7, widened to fit the largest question), with `TRUE`/`FALSE` correctness values
+- `generate_csv_basic_new()` — **all question types**, columns `QuestionNo`, `QuestionType`, `Question`, `Option1`–`OptionN`, `isOption1Correct`–`isOptionNCorrect` (the `generate_csv_v2()` columns without `QuestionTagging`). Cells are filled exactly as in `generate_csv_v2()`: MCQ and True/False → `Yes`/`No`; MTF → left item in `OptionN`, right item in `isOptionNCorrect`; FTB → each answer tagged `Blank1`, `Blank2`, …
 
 #### `cleanup.py` — Scheduled maintenance
 APScheduler job that runs daily and **deletes files from disk — it does not touch the database**. It scans the top level of `INTERACTIVE_COURSES_PATH` and removes any entry whose mtime is older than `CLEANUP_RETENTION_DAYS` (default: 7 days), reclaiming cached course content. Job rows in PostgreSQL are never deleted. Schedule configured via `CLEANUP_SCHEDULE_HOUR` / `CLEANUP_SCHEDULE_MINUTE` (default: 03:00).
@@ -543,7 +544,7 @@ uv run streamlit run ui/app.py
 | `POST` | `/generate` | Start an assessment generation job |
 | `GET` | `/status/{job_id}` | Poll job status and get result |
 | `GET` | `/history` | All jobs by the authenticated user |
-| `GET` | `/download/{job_id}?format=<fmt>` | Download result (csv/csv_basic/json/pdf/docx) |
+| `GET` | `/download/{job_id}?format=<fmt>` | Download result (csv/csv_basic/csv_basic_new/json/pdf/docx) |
 | **Editing workspace** | | |
 | `POST` | `/questions/create/{job_id}` | Add a question manually — returns `201` on success |
 | `POST` | `/questions/update/{job_id}` | Edit one question in place — `questionId` in the body |
@@ -636,7 +637,7 @@ Poll every 5–10 seconds. When `COMPLETED`, response includes:
 
 ### GET /download/{job_id}?format=
 
-Supported formats: `csv`, `csv_basic`, `json`, `pdf`, `docx`
+Supported formats: `csv`, `csv_basic`, `csv_basic_new`, `json`, `pdf`, `docx`
 
 **Important**: Do not use `<a href>` with the token in the URL — it leaks JWTs in server logs. Use the Fetch + Blob pattern:
 ```js
@@ -815,7 +816,8 @@ ORDER BY id;
 |---|---|---|
 | `json` | `format=json` | Raw LLM output — blueprint + all question types |
 | `csv` | `format=csv` | iGot 7-option import schema with QuestionTagging (all types), `Yes`/`No` correctness |
-| `csv_basic` | `format=csv_basic` | 6-option schema, **MCQ only** (single + multi answer). FTB / MTF / True-False rows are omitted. `TRUE`/`FALSE` correctness, no QuestionType or QuestionTagging columns |
+| `csv_basic` | `format=csv_basic` | `SR`, `Question`, `OptionN`, `IsOptionNCorrect` (N ≥ 7), **MCQ only** (single + multi answer). FTB / MTF / True-False rows are omitted. `TRUE`/`FALSE` correctness, no QuestionType or QuestionTagging columns |
+| `csv_basic_new` | `format=csv_basic_new` | `QuestionNo`, `QuestionType`, `Question`, `OptionN`, `isOptionNCorrect` (N ≥ 7), **all question types**, no QuestionTagging. MCQ / True-False: `Yes`/`No`; MTF: right-hand item in `isOptionNCorrect`; FTB: `Blank1`, `Blank2`, … |
 | `pdf` | `format=pdf` | Formatted PDF with Indian language font support |
 | `docx` | `format=docx` | Word document |
 
