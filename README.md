@@ -353,11 +353,13 @@ Fetches all content for a given course from the Karmayogi platform.
 #### `db.py` — Database operations
 All PostgreSQL interactions via `asyncpg` (async driver).
 
-- `create_job()` — inserts a new PENDING job
+- `create_job()` — inserts a new PENDING job (or resets one with the same id); returns the job id actually stored
 - `get_assessment_status()` — reads job status + result
+- `find_own_job()` — this user's most recent job for a request signature (same-user cache)
+- `find_template_by_signature()` — a completed job with the same signature from any user (clone source)
 - `save_assessment_result()` — writes completed assessment data
 - `update_job_status()` — updates status (IN_PROGRESS, FAILED, etc.)
-- `create_completed_job()` — clones an existing result to a new user
+- `create_completed_job()` — clones an existing result to a new user; returns the job id actually stored
 - `get_user_assessments_history()` — all jobs for a user
 - All operations use connection pooling via `asyncpg.create_pool`
 
@@ -599,7 +601,7 @@ Key form fields:
 | `language` | enum | ❌ | Default: `english`. Options: `hindi`, `tamil`, `telugu`, etc. |
 | `enable_blooms` | bool | ❌ | Default: `true`. Enable Bloom's distribution |
 | `blooms_config` | JSON | ❌ | `{"remember": 20, "understand": 30, ...}` — must sum to 100 |
-| `force` | bool | ❌ | `true` bypasses cache and forces new generation |
+| `force` | bool | ❌ | `true` bypasses cache and forces new generation. Every forced request creates a brand-new job with its own UUID, even for identical inputs, so it never overwrites an earlier job. It still records its `signature`, so later non-forced requests match it like any other job |
 | `files` | file | ✅* | PDF/VTT files (\*required for `standalone`) |
 
 **All `/generate` responses are `200 OK`** — branch on the `status` field, not the HTTP status code.
@@ -721,7 +723,8 @@ Two tables, both created by `db.py` at startup (`CREATE TABLE IF NOT EXISTS` plu
 
 | Column | Type | Description |
 |---|---|---|
-| `course_id` | TEXT PRIMARY KEY | **The job ID**, despite the column name — format `{base_id}_{param_hash}_{user_id}` |
+| `course_id` | TEXT PRIMARY KEY | **The job ID**, despite the column name — a random UUID (v4). Rows created before UUID ids keep their old `{base_id}_{param_hash}_{user_id}` id |
+| `signature` | TEXT | Request cache key `{base_id}_{param_hash}`, shared by identical requests from any user. Not unique: each `force=true` request adds a new job, and lookups take the most recent match. Backfilled at startup for legacy rows with a recorded owner |
 | `user_id` | TEXT | Owner (from JWT). Nullable, for v1 compatibility |
 | `status` | TEXT | `PENDING` / `IN_PROGRESS` / `COMPLETED` / `FAILED` |
 | `created_at` | TIMESTAMP | Job creation time (timezone-naive) |
@@ -756,7 +759,7 @@ row exists if and only if the change was actually persisted.
 | `details` | JSONB | Provenance transition, answer-key-changed flag, and similar context |
 | `created_at` | TIMESTAMP | When the change was made |
 
-> **Watch the column names.** The primary key is `course_id` but it stores the full composite job ID, not a bare Karmayogi course ID — legacy naming from v1. `GET /history` aliases it back with `SELECT course_id AS job_id`, which is why the API speaks `job_id` while the table stores `course_id`. Likewise the token column is `token_usage`, not `usage`. `GET /status/{job_id}` returns the raw row, so its response carries `course_id` and `token_usage` too.
+> **Watch the column names.** The primary key is `course_id` but it stores the job ID (a UUID), not a Karmayogi course ID — legacy naming from v1. `GET /history` aliases it back with `SELECT course_id AS job_id`, which is why the API speaks `job_id` while the table stores `course_id`. Likewise the token column is `token_usage`, not `usage`. `GET /status/{job_id}` returns the raw row, so its response carries `course_id` and `token_usage` too.
 
 ### Useful queries
 
@@ -867,7 +870,7 @@ Assessments generated before the editing workspace have no `question_id`, no `pr
 Clients naturally echo the whole question object back, so `question_id`, `question_type` and `provenance` are ignored rather than rejected on input. Never treat a client-supplied provenance as authoritative: `editing.py` derives it, and the whole-blob `PUT` path explicitly restores it from the stored copy.
 
 ### Cache cloning clones the pristine AI copy, not the edited one
-`find_job_by_prefix()` matches on `course_id LIKE <prefix>% AND status = 'COMPLETED'`, ordered by `updated_at DESC LIMIT 1` — there is no `version`/`edited_at` filter, so a reviewer-edited assessment is still eligible to match. What keeps another user's edits from leaking is which payload the caller clones, not which rows qualify: `api.py` clones `template['ai_original_data'] or template['assessment_data']` — the pristine AI copy, falling back to `assessment_data` only for legacy rows that predate the `ai_original_data` column. Excluding edited rows instead would force a fresh (paid) LLM generation whenever every existing copy of a signature had already been reviewed.
+`find_template_by_signature()` matches on `signature = $1 AND status = 'COMPLETED'`, ordered by `updated_at DESC LIMIT 1` — there is no `version`/`edited_at` filter, so a reviewer-edited assessment is still eligible to match. What keeps another user's edits from leaking is which payload the caller clones, not which rows qualify: `api.py` clones `template['ai_original_data'] or template['assessment_data']` — the pristine AI copy, falling back to `assessment_data` only for legacy rows that predate the `ai_original_data` column. Excluding edited rows instead would force a fresh (paid) LLM generation whenever every existing copy of a signature had already been reviewed.
 
 ### Editing changes the version, so clients must round-trip it
 Every successful editing call returns the new `version`. A client that does not carry it forward will get `409` on its next call (if it sends a stale one) or risk overwriting a concurrent change (if it sends none). The `409` path writes nothing.
