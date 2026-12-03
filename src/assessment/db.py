@@ -65,6 +65,30 @@ MIGRATIONS_SQL = [
     # from reviewed ones without inspecting the audit trail.
     "ALTER TABLE interactive_assessments ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP;",
     "CREATE INDEX IF NOT EXISTS idx_assessment_audit_job ON interactive_assessment_audit (job_id, id);",
+    # Request signature — `{base_id}_{param_hash}`, the cache key that used to
+    # be the prefix of the job id. Job ids are now opaque UUIDs, so the cache
+    # and clone lookups match on this column instead of parsing the id.
+    "ALTER TABLE interactive_assessments ADD COLUMN IF NOT EXISTS signature TEXT;",
+    # Backfill legacy rows, whose id was f"{signature}_{user_id}". Only rows
+    # with a recorded owner are touched: for those the suffix is known exactly,
+    # so the signature is too. `right(...)` rather than LIKE because `_` is a
+    # LIKE wildcard and user ids contain underscores. Idempotent — a row is
+    # never revisited once its signature is set.
+    """
+    UPDATE interactive_assessments
+    SET signature = left(course_id, length(course_id) - length(user_id) - 1)
+    WHERE signature IS NULL
+      AND user_id IS NOT NULL AND user_id <> ''
+      AND length(course_id) > length(user_id) + 1
+      AND right(course_id, length(user_id) + 1) = '_' || user_id;
+    """,
+    # One job per user per signature — the guarantee the deterministic id used
+    # to give for free. Partial, so rows without a signature are unaffected.
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_assessments_signature_user
+    ON interactive_assessments (signature, user_id)
+    WHERE signature IS NOT NULL;
+    """,
 ]
 
 def _strip_nul(value):
@@ -147,15 +171,48 @@ async def get_assessment_status(course_id: str) -> Optional[Dict[str, Any]]:
         )
         return dict(row) if row else None
 
-async def create_job(course_id: str, user_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None):
+async def create_job(
+    course_id: str,
+    user_id: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    signature: Optional[str] = None,
+) -> str:
+    """
+    Insert a PENDING job, or reset an existing one with the same id to PENDING.
+
+    Returns the id of the job row actually written. That is `course_id` except
+    when a concurrent identical request (same `signature` and `user_id`) created
+    its row first: the unique index rejects the second insert, and that request
+    then resets and reuses the existing job — the same outcome as before job ids
+    were UUIDs, when both requests computed the same id and upserted one row.
+    """
     async with get_pool().acquire() as conn:
-        async with conn.transaction():
-            await conn.execute("""
-                INSERT INTO interactive_assessments (course_id, user_id, status, metadata, updated_at)
-                VALUES ($1, $2, 'PENDING', $3, NOW())
-                ON CONFLICT (course_id) DO UPDATE
-                SET status = 'PENDING', user_id = EXCLUDED.user_id, metadata = EXCLUDED.metadata, updated_at = NOW(), error_message = NULL
-            """, course_id, user_id, metadata)
+        try:
+            async with conn.transaction():
+                return await conn.fetchval("""
+                    INSERT INTO interactive_assessments
+                        (course_id, user_id, signature, status, metadata, updated_at)
+                    VALUES ($1, $2, $4, 'PENDING', $3, NOW())
+                    ON CONFLICT (course_id) DO UPDATE
+                    SET status = 'PENDING', user_id = EXCLUDED.user_id,
+                        signature = COALESCE(EXCLUDED.signature, interactive_assessments.signature),
+                        metadata = EXCLUDED.metadata, updated_at = NOW(), error_message = NULL
+                    RETURNING course_id
+                """, course_id, user_id, metadata, signature)
+        except asyncpg.UniqueViolationError:
+            if signature is None or user_id is None:
+                raise
+            async with conn.transaction():
+                existing = await conn.fetchval("""
+                    UPDATE interactive_assessments
+                    SET status = 'PENDING', metadata = $3, updated_at = NOW(), error_message = NULL
+                    WHERE signature = $1 AND user_id = $2
+                    RETURNING course_id
+                """, signature, user_id, metadata)
+            if existing is None:
+                raise
+            logger.info(f"[{existing}] Concurrent identical request — reusing job instead of {course_id}")
+            return existing
 
 async def update_job_status(course_id: str, status: str, error: str | None = None):
     async with get_pool().acquire() as conn:
@@ -188,7 +245,22 @@ async def save_assessment_result(course_id: str, metadata: dict, assessment: dic
                 WHERE course_id = $1
             """, course_id, metadata, assessment, usage)
 
-async def find_job_by_prefix(prefix: str) -> Optional[Dict[str, Any]]:
+async def find_own_job(signature: str, user_id: str) -> Optional[Dict[str, Any]]:
+    """
+    This user's job for this request signature, whatever its status — the
+    same-user cache lookup. At most one row matches (unique index on
+    `(signature, user_id)`).
+    """
+    async with get_pool().acquire() as conn:
+        row = await conn.fetchrow("""
+            SELECT * FROM interactive_assessments
+            WHERE signature = $1 AND user_id = $2
+            LIMIT 1
+        """, signature, user_id)
+        return dict(row) if row else None
+
+
+async def find_template_by_signature(signature: str) -> Optional[Dict[str, Any]]:
     """
     Find a completed assessment with the same parameter signature, to clone into
     another user's workspace.
@@ -204,27 +276,52 @@ async def find_job_by_prefix(prefix: str) -> Optional[Dict[str, Any]]:
     Excluding edited rows instead would force a fresh LLM generation whenever
     every existing copy of a signature had been reviewed — paying for a new
     assessment while the matching original sat unused in the same table.
+
+    Matched on the `signature` column. Legacy rows get theirs from the startup
+    backfill; a legacy row with no recorded owner has none and is simply not
+    offered as a template.
     """
     async with get_pool().acquire() as conn:
         row = await conn.fetchrow("""
             SELECT * FROM interactive_assessments
-            WHERE course_id LIKE $1 || '%'
+            WHERE signature = $1
             AND status = 'COMPLETED'
             ORDER BY updated_at DESC
             LIMIT 1
-        """, prefix)
+        """, signature)
         return dict(row) if row else None
 
-async def create_completed_job(course_id: str, user_id: str, metadata: dict, assessment: dict, usage: dict):
+async def create_completed_job(
+    course_id: str,
+    user_id: str,
+    metadata: dict,
+    assessment: dict,
+    usage: dict,
+    signature: Optional[str] = None,
+) -> str:
+    """
+    Insert a cloned, already-completed job. A row that already exists for this
+    id — or, under a concurrent identical request, for this signature and user
+    — is left untouched, as before. Returns the id of the row that holds the
+    job, so the caller never hands out an id that was not stored.
+    """
     async with get_pool().acquire() as conn:
         async with conn.transaction():
-            await conn.execute("""
+            inserted = await conn.fetchval("""
                 INSERT INTO interactive_assessments
-                (course_id, user_id, status, metadata, assessment_data, ai_original_data,
+                (course_id, user_id, signature, status, metadata, assessment_data, ai_original_data,
                  token_usage, version, updated_at)
-                VALUES ($1, $2, 'COMPLETED', $3, $4, $4, $5, 1, NOW())
-                ON CONFLICT (course_id) DO NOTHING
-            """, course_id, user_id, metadata, assessment, usage)
+                VALUES ($1, $2, $6, 'COMPLETED', $3, $4, $4, $5, 1, NOW())
+                ON CONFLICT DO NOTHING
+                RETURNING course_id
+            """, course_id, user_id, metadata, assessment, usage, signature)
+            if inserted is not None or signature is None:
+                return course_id
+            existing = await conn.fetchval("""
+                SELECT course_id FROM interactive_assessments
+                WHERE signature = $1 AND user_id = $2
+            """, signature, user_id)
+            return existing or course_id
 
 
 # ==========================================================================
@@ -236,8 +333,9 @@ async def create_completed_job(course_id: str, user_id: str, metadata: dict, ass
 #
 # `user_id` is nullable for v1 compatibility, so assessments created before the
 # column existed have no owner recorded. Their owner is still recoverable:
-# `course_id` has always been built as f"{composite_id}_{user_id}", so a legacy
-# row belongs to whoever's id it ends with. Without this clause `api._owns`
+# until job ids became UUIDs `course_id` was built as f"{signature}_{user_id}",
+# so a legacy row belongs to whoever's id it ends with. (Rows created since
+# always record `user_id`, so the suffix clause never applies to them.) Without this clause `api._owns`
 # admits those rows while the UPDATE below matches none of them, and the caller
 # reports the resulting zero-row result as a version conflict — a dead end no
 # amount of reloading can clear.

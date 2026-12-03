@@ -538,7 +538,7 @@ Note that `docker-compose.yml` builds **both** the `api` and `worker` services f
 | `GET` | `/audit/{job_id}` | Audit trail of all human changes |
 | `PUT` | `/update/{job_id}` | Owner-only whole-blob edit of assessment_data (legacy) |
 | `GET` | `/history` | All jobs by the authenticated user |
-| `GET` | `/download/{job_id}?format=` | `csv` / `csv_basic` / `json` / `pdf` / `docx` — all built from the persisted final assessment |
+| `GET` | `/download/{job_id}?format=` | `csv` / `csv_basic` / `csv_basic_new` / `json` / `pdf` / `docx` — all built from the persisted final assessment |
 
 All editing endpoints validate before writing, bump `version`, and record audit rows.
 

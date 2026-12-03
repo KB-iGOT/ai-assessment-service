@@ -231,8 +231,13 @@ def resolve_bucket(name: str) -> Optional[str]:
 
 
 def new_question_id() -> str:
-    """Unique identifier for a manually added question."""
-    return f"q_{uuid.uuid4().hex[:12]}"
+    """
+    Identifier for a question: `q_` followed by a full random UUID (v4).
+
+    Used for every question the service creates — generated or manually added —
+    so ids never depend on position or on what the LLM chose to return.
+    """
+    return f"q_{uuid.uuid4()}"
 
 
 # --------------------------------------------------------------------------
@@ -518,6 +523,7 @@ def normalize_assessment(
     default_provenance: str = PROV_AI_GENERATED,
     in_place: bool = False,
     rebase_option_indexes: bool = False,
+    mint_question_ids: bool = False,
 ) -> Dict[str, Any]:
     """
     Bring an assessment payload up to the editable model.
@@ -552,6 +558,13 @@ def normalize_assessment(
     Assessments generated before prompt version 4.3 therefore keep whatever base
     they were generated on — which is harmless, because every reader matches
     `correct_option_index` against each option's own `index` value.
+
+    `mint_question_ids` replaces every question's id with a fresh
+    `new_question_id()` and drops any `question_order` that referred to the old
+    ones. Like the rebase it defaults to **off** and is passed only by
+    worker_service.py on fresh LLM output: applied to a stored assessment it
+    would change ids on every read, and every edit, audit row and client that
+    holds an id would stop matching.
     """
     data = assessment_data if in_place else copy.deepcopy(assessment_data or {})
     if not isinstance(data, dict):
@@ -573,6 +586,14 @@ def normalize_assessment(
 
     if default_provenance not in VALID_PROVENANCE:
         default_provenance = PROV_AI_GENERATED
+
+    if mint_question_ids:
+        # Fresh LLM output: any recorded order names ids about to be replaced,
+        # so it is rebuilt below from the payload's own bucket order.
+        data.pop("question_order", None)
+        for bucket_questions in questions.values():
+            for question in bucket_questions:
+                question["question_id"] = new_question_id()
 
     # Pass 1 — assign ids. Keep whatever the LLM produced when it is usable and
     # unique; otherwise mint a positional id, de-duplicating against ids already

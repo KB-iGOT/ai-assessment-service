@@ -288,6 +288,7 @@ Splits an assessment bigger than `QUESTION_BATCH_SIZE` into several LLM calls ma
 The LLM returns questions grouped into type buckets with no single sequence. This module
 adds what the editing workspace needs without breaking that shape.
 
+- `new_question_id()` — `q_` + a full UUID v4, e.g. `q_550e8400-e29b-41d4-a716-446655440000`. Every generated question gets one at ingest (the worker calls `normalize_assessment(..., mint_question_ids=True)`), and so does every manually added question
 - `normalize_assessment()` — idempotent; guarantees a unique `question_id` and a valid `provenance` on every question, fills each option's `index`, and builds/repairs the top-level `question_order` array. It backfills assessments generated before these fields existed, which is why no data migration is needed
 - `iter_questions_in_order()` — iterate the authoritative sequence; used by every exporter. There is deliberately no flat/position-annotated projection here: that is a presentation shape a client derives from `question_order` in a few lines
 - `question_order` is the authoritative sequence; the type buckets remain the authoritative content store
@@ -353,11 +354,13 @@ Fetches all content for a given course from the Karmayogi platform.
 #### `db.py` — Database operations
 All PostgreSQL interactions via `asyncpg` (async driver).
 
-- `create_job()` — inserts a new PENDING job
+- `create_job()` — inserts a new PENDING job (or resets one with the same id); returns the job id actually stored
 - `get_assessment_status()` — reads job status + result
+- `find_own_job()` — this user's job for a request signature (same-user cache)
+- `find_template_by_signature()` — a completed job with the same signature from any user (clone source)
 - `save_assessment_result()` — writes completed assessment data
 - `update_job_status()` — updates status (IN_PROGRESS, FAILED, etc.)
-- `create_completed_job()` — clones an existing result to a new user
+- `create_completed_job()` — clones an existing result to a new user; returns the job id actually stored
 - `get_user_assessments_history()` — all jobs for a user
 - All operations use connection pooling via `asyncpg.create_pool`
 
@@ -407,7 +410,8 @@ Converts the assessment JSON into downloadable documents.
 Generates CSV files in the iGot platform's 7-option import schema.
 
 - `generate_csv_v2()` — full 7-option schema with `QuestionType` / `QuestionTagging` columns, all question types, `Yes`/`No` correctness values. An option FTB keeps type `FTB` (blank written `<blank>`) and fills its options exactly like `MCQ-SCA`; a legacy FTB keeps its `answer, Blank1` row
-- `generate_csv_basic()` — 6-option schema, **MCQ only** (single- and multi-answer); FTB, MTF and True/False are skipped entirely. Columns are `SR`, `Question`, `Option1`–`Option6`, `IsOption1Correct`–`IsOption6Correct`, with `TRUE`/`FALSE` correctness values
+- `generate_csv_basic()` — **MCQ only** (single- and multi-answer); FTB, MTF and True/False are skipped entirely. Columns are `SR`, `Question`, `Option1`–`OptionN`, `IsOption1Correct`–`IsOptionNCorrect` (N at least 7, widened to fit the largest question), with `TRUE`/`FALSE` correctness values
+- `generate_csv_basic_new()` — **all question types**, columns `QuestionNo`, `QuestionType`, `Question`, `Option1`–`OptionN`, `isOption1Correct`–`isOptionNCorrect` (the `generate_csv_v2()` columns without `QuestionTagging` and `Rubric`). Cells are filled exactly as in `generate_csv_v2()`: MCQ and True/False → `Yes`/`No`; MTF → left item in `OptionN`, right item in `isOptionNCorrect`; legacy FTB → each answer tagged `Blank1`, `Blank2`, …; RANK → rank number; OPEN / SA → `Answer`; PLAN → `Component`
 
 #### `cleanup.py` — Scheduled maintenance
 APScheduler job that runs daily and **deletes files from disk — it does not touch the database**. It scans the top level of `INTERACTIVE_COURSES_PATH` and removes any entry whose mtime is older than `CLEANUP_RETENTION_DAYS` (default: 7 days), reclaiming cached course content. Job rows in PostgreSQL are never deleted. Schedule configured via `CLEANUP_SCHEDULE_HOUR` / `CLEANUP_SCHEDULE_MINUTE` (default: 03:00).
@@ -545,7 +549,7 @@ uv run streamlit run ui/app.py
 | `POST` | `/generate` | Start an assessment generation job |
 | `GET` | `/status/{job_id}` | Poll job status and get result |
 | `GET` | `/history` | All jobs by the authenticated user |
-| `GET` | `/download/{job_id}?format=<fmt>` | Download result (csv/csv_basic/json/pdf/docx) |
+| `GET` | `/download/{job_id}?format=<fmt>` | Download result (csv/csv_basic/csv_basic_new/json/pdf/docx) |
 | **Editing workspace** | | |
 | `POST` | `/questions/create/{job_id}` | Add a question manually — returns `201` on success |
 | `POST` | `/questions/update/{job_id}` | Edit one question in place — `questionId` in the body |
@@ -638,7 +642,7 @@ Poll every 5–10 seconds. When `COMPLETED`, response includes:
 
 ### GET /download/{job_id}?format=
 
-Supported formats: `csv`, `csv_basic`, `json`, `pdf`, `docx`
+Supported formats: `csv`, `csv_basic`, `csv_basic_new`, `json`, `pdf`, `docx`
 
 **Important**: Do not use `<a href>` with the token in the URL — it leaks JWTs in server logs. Use the Fetch + Blob pattern:
 ```js
@@ -722,7 +726,8 @@ Two tables, both created by `db.py` at startup (`CREATE TABLE IF NOT EXISTS` plu
 
 | Column | Type | Description |
 |---|---|---|
-| `course_id` | TEXT PRIMARY KEY | **The job ID**, despite the column name — format `{base_id}_{param_hash}_{user_id}` |
+| `course_id` | TEXT PRIMARY KEY | **The job ID**, despite the column name — a random UUID (v4). Rows created before UUID ids keep their old `{base_id}_{param_hash}_{user_id}` id |
+| `signature` | TEXT | Request cache key `{base_id}_{param_hash}`, shared by identical requests from any user. Unique per `(signature, user_id)`. Backfilled at startup for legacy rows with a recorded owner |
 | `user_id` | TEXT | Owner (from JWT). Nullable, for v1 compatibility |
 | `status` | TEXT | `PENDING` / `IN_PROGRESS` / `COMPLETED` / `FAILED` |
 | `created_at` | TIMESTAMP | Job creation time (timezone-naive) |
@@ -757,7 +762,7 @@ row exists if and only if the change was actually persisted.
 | `details` | JSONB | Provenance transition, answer-key-changed flag, and similar context |
 | `created_at` | TIMESTAMP | When the change was made |
 
-> **Watch the column names.** The primary key is `course_id` but it stores the full composite job ID, not a bare Karmayogi course ID — legacy naming from v1. `GET /history` aliases it back with `SELECT course_id AS job_id`, which is why the API speaks `job_id` while the table stores `course_id`. Likewise the token column is `token_usage`, not `usage`. `GET /status/{job_id}` returns the raw row, so its response carries `course_id` and `token_usage` too.
+> **Watch the column names.** The primary key is `course_id` but it stores the job ID (a UUID), not a Karmayogi course ID — legacy naming from v1. `GET /history` aliases it back with `SELECT course_id AS job_id`, which is why the API speaks `job_id` while the table stores `course_id`. Likewise the token column is `token_usage`, not `usage`. `GET /status/{job_id}` returns the raw row, so its response carries `course_id` and `token_usage` too.
 
 ### Useful queries
 
@@ -817,7 +822,8 @@ ORDER BY id;
 |---|---|---|
 | `json` | `format=json` | Raw LLM output — blueprint + all question types |
 | `csv` | `format=csv` | iGot 7-option import schema with QuestionTagging (all types), `Yes`/`No` correctness |
-| `csv_basic` | `format=csv_basic` | 6-option schema, **MCQ only** (single + multi answer). FTB / MTF / True-False rows are omitted. `TRUE`/`FALSE` correctness, no QuestionType or QuestionTagging columns |
+| `csv_basic` | `format=csv_basic` | `SR`, `Question`, `OptionN`, `IsOptionNCorrect` (N ≥ 7), **MCQ only** (single + multi answer). FTB / MTF / True-False rows are omitted. `TRUE`/`FALSE` correctness, no QuestionType or QuestionTagging columns |
+| `csv_basic_new` | `format=csv_basic_new` | `QuestionNo`, `QuestionType`, `Question`, `OptionN`, `isOptionNCorrect` (N ≥ 7), **all question types**, no QuestionTagging or Rubric. Cells as in `csv`: MCQ / True-False `Yes`/`No`; MTF right-hand item; FTB `Blank1`…; RANK rank; OPEN / SA `Answer`; PLAN `Component` |
 | `pdf` | `format=pdf` | Formatted PDF with Indian language font support |
 | `docx` | `format=docx` | Word document |
 
@@ -867,7 +873,7 @@ Assessments generated before the editing workspace have no `question_id`, no `pr
 Clients naturally echo the whole question object back, so `question_id`, `question_type` and `provenance` are ignored rather than rejected on input. Never treat a client-supplied provenance as authoritative: `editing.py` derives it, and the whole-blob `PUT` path explicitly restores it from the stored copy.
 
 ### Cache cloning clones the pristine AI copy, not the edited one
-`find_job_by_prefix()` matches on `course_id LIKE <prefix>% AND status = 'COMPLETED'`, ordered by `updated_at DESC LIMIT 1` — there is no `version`/`edited_at` filter, so a reviewer-edited assessment is still eligible to match. What keeps another user's edits from leaking is which payload the caller clones, not which rows qualify: `api.py` clones `template['ai_original_data'] or template['assessment_data']` — the pristine AI copy, falling back to `assessment_data` only for legacy rows that predate the `ai_original_data` column. Excluding edited rows instead would force a fresh (paid) LLM generation whenever every existing copy of a signature had already been reviewed.
+`find_template_by_signature()` matches on `signature = $1 AND status = 'COMPLETED'`, ordered by `updated_at DESC LIMIT 1` — there is no `version`/`edited_at` filter, so a reviewer-edited assessment is still eligible to match. What keeps another user's edits from leaking is which payload the caller clones, not which rows qualify: `api.py` clones `template['ai_original_data'] or template['assessment_data']` — the pristine AI copy, falling back to `assessment_data` only for legacy rows that predate the `ai_original_data` column. Excluding edited rows instead would force a fresh (paid) LLM generation whenever every existing copy of a signature had already been reviewed.
 
 ### Editing changes the version, so clients must round-trip it
 Every successful editing call returns the new `version`. A client that does not carry it forward will get `409` on its next call (if it sends a stale one) or risk overwriting a concurrent change (if it sends none). The `409` path writes nothing.

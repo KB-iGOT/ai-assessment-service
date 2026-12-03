@@ -1,6 +1,7 @@
 """POST /ai-assessments/v1/generate with assessment_type=scenario."""
 
 import json
+import uuid
 
 import pytest
 
@@ -23,8 +24,13 @@ def form(**overrides):
     return {k: v for k, v in data.items() if v is not None}
 
 
-def job_id_for(client, data):
-    return client.post(URL, data=data).json()["job_id"]
+@pytest.fixture
+def signature_for(client, fake_db):
+    """POST a request and return the cache signature of the job it created."""
+    def _signature_for(data):
+        client.post(URL, data=data)
+        return fake_db.created_jobs[-1]["signature"]
+    return _signature_for
 
 
 @pytest.mark.parametrize("missing", ["assessment_topic", "scenario_domains", "target_audience"])
@@ -62,7 +68,9 @@ def test_new_scenario_job_is_queued_without_courses_or_files(client, fake_db, se
     response = client.post(URL, data=form(topic_names="Mediation, Escalation", time_limit="40"))
     body = response.json()
     assert response.status_code == 200 and body["status"] == "PENDING"
-    assert body["job_id"].startswith("scenario_") and body["job_id"].endswith(f"_{USER_ID}")
+    assert str(uuid.UUID(body["job_id"])) == body["job_id"]
+    signature = fake_db.created_jobs[0]["signature"]
+    assert signature.startswith("scenario_") and USER_ID not in signature
 
     payload = sent_events[0]
     assert payload["assessment_type"] == "scenario"
@@ -102,8 +110,8 @@ def test_uploaded_files_are_passed_to_the_worker(client, sent_events):
     {"target_audience": "University learners"},
     {"difficulty": "advanced"},
 ])
-def test_topic_domains_and_audience_are_part_of_the_cache_key(client, change):
-    assert job_id_for(client, form()) != job_id_for(client, form(**change))
+def test_topic_domains_and_audience_are_part_of_the_cache_key(signature_for, change):
+    assert signature_for(form()) != signature_for(form(**change))
 
 
 # --------------------------------------------------------------------------
@@ -142,23 +150,23 @@ def test_difficulty_requests_that_cannot_be_met_are_rejected(client, overrides, 
     assert message in response.json()["detail"]
 
 
-def test_one_level_however_it_is_sent_is_the_plain_single_difficulty_request(client, sent_events):
-    a = job_id_for(client, form(difficulty="advanced"))
-    b = job_id_for(client, form(difficulty=None, difficulty_levels="advanced"))
-    c = job_id_for(client, form(difficulty=None, difficulty_distribution=json.dumps({"advanced": 3})))
+def test_one_level_however_it_is_sent_is_the_plain_single_difficulty_request(signature_for, sent_events):
+    a = signature_for(form(difficulty="advanced"))
+    b = signature_for(form(difficulty=None, difficulty_levels="advanced"))
+    c = signature_for(form(difficulty=None, difficulty_distribution=json.dumps({"advanced": 3})))
     assert a == b == c
     assert all(e["difficulty"] == "advanced" and "difficulty_levels" not in e for e in sent_events)
 
 
-def test_the_difficulty_split_is_part_of_the_cache_key(client):
-    even = job_id_for(client, form(difficulty=None, difficulty_levels="beginner, advanced"))
-    same = job_id_for(client, form(difficulty=None,
-                                   difficulty_distribution=json.dumps({"beginner": 2, "advanced": 1})))
-    other = job_id_for(client, form(difficulty=None,
-                                    difficulty_distribution=json.dumps({"beginner": 1, "advanced": 2})))
+def test_the_difficulty_split_is_part_of_the_cache_key(signature_for):
+    even = signature_for(form(difficulty=None, difficulty_levels="beginner, advanced"))
+    same = signature_for(form(difficulty=None,
+                              difficulty_distribution=json.dumps({"beginner": 2, "advanced": 1})))
+    other = signature_for(form(difficulty=None,
+                               difficulty_distribution=json.dumps({"beginner": 1, "advanced": 2})))
     assert even == same  # the even split of 3 over two levels is 2/1
     assert even != other
-    assert even != job_id_for(client, form())
+    assert even != signature_for(form())
 
 
 def test_other_assessment_types_still_need_a_difficulty(client):
@@ -168,8 +176,8 @@ def test_other_assessment_types_still_need_a_difficulty(client):
     assert "difficulty is required" in response.json()["detail"]
 
 
-def test_domain_order_and_blooms_settings_do_not_change_the_cache_key(client):
-    a = job_id_for(client, form(scenario_domains="Team conflict, Ethical decisions"))
-    b = job_id_for(client, form(scenario_domains="Ethical decisions, Team conflict",
-                                enable_blooms="false", blooms_config=json.dumps({"apply": 100})))
+def test_domain_order_and_blooms_settings_do_not_change_the_cache_key(signature_for):
+    a = signature_for(form(scenario_domains="Team conflict, Ethical decisions"))
+    b = signature_for(form(scenario_domains="Ethical decisions, Team conflict",
+                           enable_blooms="false", blooms_config=json.dumps({"apply": 100})))
     assert a == b
