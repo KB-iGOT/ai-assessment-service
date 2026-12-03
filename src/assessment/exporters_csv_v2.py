@@ -216,13 +216,15 @@ def _csv_v2_row(
     slots: List[tuple],
     max_slots: int,
     has_rubrics: bool,
+    with_tagging: bool = True,
 ) -> Dict[str, Any]:
     row = {
         "QuestionNo": number,
         "QuestionType": q_type,
         "Question": _question_cell(q, q_type),
-        "QuestionTagging": _question_tagging(q),
     }
+    if with_tagging:
+        row["QuestionTagging"] = _question_tagging(q)
     padded = slots[:max_slots] + [("", "")] * (max_slots - len(slots))
     for i, (option, correct) in enumerate(padded, start=1):
         row[f"Option{i}"] = option
@@ -231,6 +233,48 @@ def _csv_v2_row(
         rubric = q.get("rubric") if bucket in RUBRIC_BUCKETS else None
         row[RUBRIC_COLUMN] = json.dumps(rubric, ensure_ascii=False) if rubric else ""
     return row
+
+
+def _write_typed_csv(assessment_data: Dict[str, Any], output_path: Path, full: bool) -> None:
+    """
+    Every question, one row each: QuestionNo, QuestionType, Question,
+    [QuestionTagging], Option1, isOption1Correct, … OptionN, isOptionNCorrect,
+    [Rubric]. `full` adds the bracketed columns (Rubric only when the
+    assessment has a written-answer question).
+    """
+    # Flatten in the assessment's authoritative sequence, so the row order here
+    # matches the PDF, DOCX and JSON exports.
+    questions = []
+    for bucket, q in iter_questions_in_order(assessment_data):
+        q_type = CSV_TYPE_BY_BUCKET.get(bucket, bucket)
+        questions.append((bucket, q, q_type, _option_slots(q, q_type)))
+
+    # Wide enough for whichever question fills the most slots.
+    max_slots = max([MIN_OPTION_SLOTS] + [len(slots) for *_, slots in questions])
+    has_rubrics = full and any(bucket in RUBRIC_BUCKETS for bucket, *_ in questions)
+
+    headers = ["QuestionNo", "QuestionType", "Question"]
+    if full:
+        headers.append("QuestionTagging")
+    for i in range(1, max_slots + 1):
+        headers.extend([f"Option{i}", f"isOption{i}Correct"])
+    if has_rubrics:
+        headers.append(RUBRIC_COLUMN)
+
+    rows = [
+        _csv_v2_row(number, bucket, q, q_type, slots, max_slots, has_rubrics, with_tagging=full)
+        for number, (bucket, q, q_type, slots) in enumerate(questions, start=1)
+    ]
+
+    # The full export is utf-8-sig so Excel shows non-ASCII text (dashes, curly
+    # quotes, Hindi) correctly instead of guessing the ANSI codepage. The basic
+    # export is plain utf-8 with no BOM: it is an import template, and a BOM
+    # would make an importer read the first header as "﻿QuestionNo".
+    encoding = 'utf-8-sig' if full else 'utf-8'
+    with open(output_path, 'w', newline='', encoding=encoding) as f:
+        writer = csv.DictWriter(f, fieldnames=headers)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def generate_csv_v2(assessment_data: Dict[str, Any], output_path: Path):
@@ -250,35 +294,28 @@ def generate_csv_v2(assessment_data: Dict[str, Any], output_path: Path):
     and an assessment holding OPEN, SA or PLAN questions gets one more column,
     `Rubric`, holding each such question's rubric as JSON.
     """
+    _write_typed_csv(assessment_data, output_path, full=True)
 
-    # Flatten in the assessment's authoritative sequence, so the row order here
-    # matches the PDF, DOCX and JSON exports.
-    questions = []
-    for bucket, q in iter_questions_in_order(assessment_data):
-        q_type = CSV_TYPE_BY_BUCKET.get(bucket, bucket)
-        questions.append((bucket, q, q_type, _option_slots(q, q_type)))
 
-    # Wide enough for whichever question fills the most slots.
-    max_slots = max([MIN_OPTION_SLOTS] + [len(slots) for *_, slots in questions])
-    has_rubrics = any(bucket in RUBRIC_BUCKETS for bucket, *_ in questions)
+def generate_csv_basic_new(assessment_data: Dict[str, Any], output_path: Path):
+    """
+    CSV export with every question type and no QuestionTagging or Rubric column.
 
-    headers = ["QuestionNo", "QuestionType", "Question", "QuestionTagging"]
-    for i in range(1, max_slots + 1):
-        headers.extend([f"Option{i}", f"isOption{i}Correct"])
-    if has_rubrics:
-        headers.append(RUBRIC_COLUMN)
+    Columns:
+    QuestionNo, QuestionType, Question, Option1, isOption1Correct, ... OptionN, isOptionNCorrect
+    (N at least 7, widened to fit the largest question).
 
-    rows = [
-        _csv_v2_row(number, bucket, q, q_type, slots, max_slots, has_rubrics)
-        for number, (bucket, q, q_type, slots) in enumerate(questions, start=1)
-    ]
-
-    # Write CSV. utf-8-sig so Excel shows non-ASCII text (dashes, curly
-    # quotes, Hindi) correctly instead of guessing the ANSI codepage.
-    with open(output_path, 'w', newline='', encoding='utf-8-sig') as f:
-        writer = csv.DictWriter(f, fieldnames=headers)
-        writer.writeheader()
-        writer.writerows(rows)
+    Cells are filled exactly as in generate_csv_v2:
+      * MCQ-SCA / MCQ-MCA (scenario ones too), option FTB — option text, Yes / No
+      * T/F — options TRUE and FALSE, Yes / No
+      * MTF — left item, right item (Question = the matching context)
+      * legacy FTB — each answer, Blank1, Blank2, … (blanks written `<blank>`)
+      * RANK — each action, its correct rank
+      * OPEN / SA — the reference / expected answer, `Answer`
+      * PLAN — each expected component, `Component`
+    Scenario questions start the Question cell with their scenario.
+    """
+    _write_typed_csv(assessment_data, output_path, full=False)
 
 
 def generate_csv_basic(assessment_data: Dict[str, Any], output_path: Path):
