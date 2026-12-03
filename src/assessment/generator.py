@@ -1272,7 +1272,6 @@ async def call_llm(
         # anything — the same schema with the `blueprint` key dropped.
         response_schema=schema if schema is not None else ASSESSMENT_SCHEMA,
         temperature=0.1,
-        thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
     if cache_name:
         config.cached_content = cache_name

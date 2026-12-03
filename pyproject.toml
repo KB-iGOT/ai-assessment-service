@@ -7,7 +7,7 @@ requires-python = ">=3.10.10"
 dependencies = [
     "asyncpg>=0.30.0",
     "google-cloud-aiplatform>=1.122.0",
-    "google-genai>=1.75.0,<2",
+    "google-genai>=1.46.0",
     "httpx>=0.28.1",
     "openpyxl>=3.1.5",
     "pandas>=2.3.3",
