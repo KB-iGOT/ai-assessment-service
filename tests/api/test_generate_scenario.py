@@ -115,6 +115,65 @@ def test_topic_domains_and_audience_are_part_of_the_cache_key(signature_for, cha
 
 
 # --------------------------------------------------------------------------
+# Competencies (optional)
+# --------------------------------------------------------------------------
+
+def competency(**overrides):
+    fields = dict(competency_area="Behavioural", competency_themes="Decision Making",
+                  competency_sub_themes="Logical Reasoning")
+    fields.update(overrides)
+    return fields
+
+
+def test_competencies_reach_the_worker_alongside_topic_and_domains(client, sent_events):
+    response = client.post(URL, data=form(**competency()))
+    assert response.status_code == 200
+    payload = sent_events[0]
+    assert payload["competency_area"] == "Behavioural"
+    assert payload["competency_themes"] == ["Decision Making"]
+    assert payload["competency_sub_themes"] == ["Logical Reasoning"]
+    # Topic and domains are exactly what the user sent.
+    assert payload["assessment_topic"] == "Leadership and conflict management"
+    assert payload["scenario_domains"] == ["Team conflict", "Ethical decisions"]
+
+
+@pytest.mark.parametrize("missing", ["assessment_topic", "scenario_domains"])
+def test_competencies_do_not_replace_topic_or_domains(client, missing):
+    response = client.post(URL, data=form(**{missing: None}, **competency()))
+    assert response.status_code == 400
+    assert response.json()["detail"] == f"{missing} required for scenario assessment type."
+
+
+@pytest.mark.parametrize("dropped", ["competency_area", "competency_themes", "competency_sub_themes"])
+def test_competency_fields_go_together(client, dropped):
+    response = client.post(URL, data=form(**competency(**{dropped: None})))
+    assert response.status_code == 400
+    assert "must be given together" in response.json()["detail"]
+
+
+def test_competencies_that_match_nothing_are_rejected(client, sent_events):
+    response = client.post(URL, data=form(**competency(competency_themes="Nonexistent theme",
+                                                       competency_sub_themes="Nonexistent sub-theme")))
+    assert response.status_code == 400
+    assert "No KCM competency matches" in response.json()["detail"]
+    assert sent_events == []
+
+
+def test_swagger_placeholder_competencies_count_as_none(signature_for, sent_events):
+    placeholders = dict(competency_area="string", competency_themes="string",
+                        competency_sub_themes="string")
+    assert signature_for(form(**placeholders)) == signature_for(form())
+    assert sent_events[0]["competency_area"] is None and sent_events[0]["competency_themes"] == []
+
+
+def test_competencies_are_part_of_the_cache_key_only_when_given(signature_for):
+    plain = signature_for(form())
+    with_competency = signature_for(form(**competency()))
+    other_competency = signature_for(form(**competency(competency_sub_themes="Sound Judgment")))
+    assert len({plain, with_competency, other_competency}) == 3
+
+
+# --------------------------------------------------------------------------
 # Difficulty
 # --------------------------------------------------------------------------
 

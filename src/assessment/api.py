@@ -16,6 +16,7 @@ from .db import (
     find_template_by_signature, create_completed_job, get_user_assessments_history,
     save_edited_assessment, get_audit_trail,
 )
+from . import kcm
 from .config import INTERACTIVE_COURSES_PATH
 from .storage import get_storage_service
 from .exporters import generate_pdf, generate_docx
@@ -156,6 +157,32 @@ def _split_comma_values(values: Optional[List[str]]) -> List[str]:
     return [part.strip() for item in values or [] for part in item.split(",") if part.strip()]
 
 
+def _validate_scenario_competency(
+    competency_area: Optional[str],
+    competency_themes: List[str],
+    competency_sub_themes: List[str],
+) -> None:
+    """
+    A scenario request's optional competency focus. When any of area, themes
+    and sub-themes is given, all three are required, and at least one theme or
+    sub-theme must match the KCM dataset — the matched descriptions are what
+    the prompts are given.
+    """
+    if not (competency_area or competency_themes or competency_sub_themes):
+        return
+    if not (competency_area and competency_themes and competency_sub_themes):
+        raise HTTPException(
+            status_code=400,
+            detail="competency_area, competency_themes and competency_sub_themes must be given "
+                   "together for a scenario assessment.",
+        )
+    if not kcm.match_entries(competency_themes, competency_sub_themes):
+        raise HTTPException(
+            status_code=400,
+            detail="No KCM competency matches the given competency_themes or competency_sub_themes.",
+        )
+
+
 def _resolve_scenario_difficulty(
     difficulty: Optional[Difficulty],
     difficulty_levels: Optional[List[str]],
@@ -229,9 +256,9 @@ async def generate_v1(
     enable_blooms: bool = Form(True, description="Enable or disable Bloom's taxonomy"),
     course_weightage: Optional[str] = Form(None, description="JSON mapping course IDs to weightage % (Comprehensive Phase only)"),
     course_names: Optional[List[str]] = Form(None, description="Course names matching the order of course_ids. Pass as repeated fields or a single comma-separated value."),
-    competency_area: Optional[str] = Form(None, description="Competency area (required for competency assessment type). e.g. 'Behavioural'"),
-    competency_themes: Optional[List[str]] = Form(None, description="Competency themes (required for competency type). Pass as repeated fields or a single comma-separated value."),
-    competency_sub_themes: Optional[List[str]] = Form(None, description="Competency sub-themes (required for competency type). Pass as repeated fields or a single comma-separated value."),
+    competency_area: Optional[str] = Form(None, description="Competency area (required for competency assessment type; optional for scenario type, given together with themes and sub-themes). e.g. 'Behavioural'"),
+    competency_themes: Optional[List[str]] = Form(None, description="Competency themes (required for competency type; optional for scenario type). Pass as repeated fields or a single comma-separated value."),
+    competency_sub_themes: Optional[List[str]] = Form(None, description="Competency sub-themes (required for competency type; optional for scenario type). Pass as repeated fields or a single comma-separated value."),
     additional_instructions: Optional[str] = Form(""),
     assessment_topic: Optional[str] = Form(None, description="Overall subject of a scenario assessment (required for scenario type). e.g. 'Leadership and conflict management'"),
     scenario_domains: Optional[List[str]] = Form(None, description="Scenario domains/topics (required for scenario type, at least one). Pass as repeated fields, a comma-separated value or a JSON array."),
@@ -285,6 +312,12 @@ async def generate_v1(
                                             ("target_audience", target_audience)) if not value]
         if missing:
             raise HTTPException(status_code=400, detail=f"{', '.join(missing)} required for scenario assessment type.")
+        # Optional competency focus (KCM). The Swagger placeholder counts as unset.
+        if competency_area in ["string", ""]: competency_area = None
+        competency_area = competency_area.strip() if competency_area else None
+        parsed_competency_themes = [t for t in parsed_competency_themes if t != "string"]
+        parsed_competency_sub_themes = [s for s in parsed_competency_sub_themes if s != "string"]
+        _validate_scenario_competency(competency_area, parsed_competency_themes, parsed_competency_sub_themes)
     elif assessment_type == AssessmentType.COMPETENCY:
         if not competency_area or not parsed_competency_themes or not parsed_competency_sub_themes:
             raise HTTPException(status_code=400, detail="competency_area, competency_themes, and competency_sub_themes are required for competency assessment type.")
@@ -362,6 +395,12 @@ async def generate_v1(
         # the resolved plan: requests that allocate the same way share a cache.
         if scenario_difficulty:
             param_list.append(f"difficulty_plan:{difficulty_plan}")
+        # Only when given, so requests without competencies keep their keys.
+        if competency_area:
+            param_list.append(
+                f"competency:{competency_area}|{sorted(parsed_competency_themes)}"
+                f"|{sorted(parsed_competency_sub_themes)}"
+            )
 
     param_str = "_".join(param_list)
     param_hash = hashlib.md5(param_str.encode()).hexdigest()[:8]

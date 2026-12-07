@@ -139,6 +139,83 @@ def test_every_placeholder_in_the_scenario_prompt_is_filled():
     assert "None provided. Generate from the topic" in prompt
 
 
+def test_without_competencies_the_prompts_say_none_were_specified():
+    inputs = {"assessment_topic": "T", "target_audience": "Officers"}
+    batch = scenario.build_scenario_prompt(inputs, type_counts={"open_text": 1}, domains_by_type={})
+    plan = scenario.build_scenario_plan_prompt(inputs, [{"slot": 1, "domain": "A"}])
+    for prompt in (batch, plan):
+        assert "Competency Focus (KCM):" in prompt
+        assert "None specified. Base the scenarios on the topic" in prompt
+        assert "{competency_focus}" not in prompt
+
+
+COMPETENCY = dict(competency_area="Behavioural", competency_themes=["Decision Making"],
+                  competency_sub_themes=["Logical Reasoning"])
+
+
+def three_questions():
+    return response(**{
+        BUCKET_SCENARIO_MCQ: [scenario_mcq("a"), scenario_mcq("b", scenario_domain="Ethical decisions")],
+        BUCKET_OPEN_TEXT: [open_text("c")],
+    })
+
+
+async def test_competencies_reach_the_batch_prompt_and_the_blueprint(monkeypatch):
+    llm = FakeLLM([three_questions()])
+    monkeypatch.setattr(gen, "call_llm", llm)
+
+    metadata, assessment, _ = await gen.generate_assessment(request(**COMPETENCY))
+
+    call = llm.calls[0]
+    prompt = call["prompt"]
+    assert "Competency Area: Behavioural" in prompt
+    assert "Competency Themes: Decision Making" in prompt
+    assert "Competency Sub-Themes: Logical Reasoning" in prompt
+    assert "Sub-theme: Logical Reasoning | Theme: Decision Making" in prompt
+    # Only the indicators for the level this assessment uses (intermediate).
+    assert "- Intermediate:" in prompt
+    assert "- Beginner:" not in prompt and "- Advanced:" not in prompt
+    assert "None specified. Base the scenarios" not in prompt
+    # No per-question competency: same schema and section 9 as without one.
+    assert call["schema"] is scenario.SCENARIO_SCHEMA
+    assert "competency:" not in prompt
+
+    blueprint = assessment["blueprint"]
+    assert blueprint["competency_focus"] == {
+        "competency_area": "Behavioural", "competency_themes": ["Decision Making"],
+        "competency_sub_themes": ["Logical Reasoning"],
+    }
+    assert blueprint["assessment_topic"] == "Leadership and conflict management"
+    assert blueprint["scenario_domains"] == ["Team conflict", "Ethical decisions"]
+    assert "KCM competency reference" in blueprint["assessment_scope_summary"]
+    # Questions carry no per-question competency tag; the metadata is unchanged.
+    assert all("reasoning" not in q for qs in assessment["questions"].values() for q in qs)
+    assert "competency_focus" not in metadata
+
+
+async def test_a_mixed_difficulty_request_gets_the_indicators_of_each_level_it_uses(monkeypatch):
+    llm = FakeLLM([response(**{
+        BUCKET_SCENARIO_MCQ: [scenario_mcq("a", difficulty_level="beginner"),
+                              scenario_mcq("b", scenario_domain="Ethical decisions",
+                                           difficulty_level="advanced")],
+        BUCKET_OPEN_TEXT: [open_text("c", difficulty_level="beginner")],
+    })])
+    monkeypatch.setattr(gen, "call_llm", llm)
+
+    await gen.generate_assessment(request(difficulty_levels=["beginner", "advanced"], **COMPETENCY))
+
+    prompt = llm.calls[0]["prompt"]
+    assert "- Beginner:" in prompt and "- Advanced:" in prompt
+    assert "- Intermediate:" not in prompt
+
+
+async def test_a_request_without_competencies_has_no_competency_blueprint(monkeypatch):
+    monkeypatch.setattr(gen, "call_llm", FakeLLM([three_questions()]))
+    _, assessment, _ = await gen.generate_assessment(request())
+    assert "competency_focus" not in assessment["blueprint"]
+    assert "no reference documents" in assessment["blueprint"]["assessment_scope_summary"]
+
+
 def test_user_text_that_looks_like_a_placeholder_is_not_substituted():
     prompt = scenario.build_scenario_prompt(
         {"assessment_topic": "{difficulty_level}", "difficulty_level": "advanced"},

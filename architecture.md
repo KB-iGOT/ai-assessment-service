@@ -586,9 +586,9 @@ multipart/form-data fields:
   enable_blooms          → true | false
   blooms_config          → JSON: {"remember": 20, "understand": 30, "apply": 30, "analyze": 20}
   course_weightage       → JSON: {"do_A": 60, "do_B": 40}  (comprehensive only)
-  competency_area        → string (competency type only)
-  competency_themes      → comma-separated (competency type only)
-  competency_sub_themes  → comma-separated (competency type only)
+  competency_area        → string (competency type; optional for scenario)
+  competency_themes      → comma-separated (competency type; optional for scenario)
+  competency_sub_themes  → comma-separated (competency type; optional for scenario)
   time_limit             → minutes (optional)
   files                  → PDF/VTT uploads (standalone; or supplement for competency)
   force                  → true bypasses cache

@@ -450,9 +450,9 @@ with tab_scen:
     st.markdown("### 🎭 Scenario Assessment Builder")
     st.info(
         "Generates scenario-based questions that test applied judgment, from a topic, "
-        "scenario domains and a target audience — no courses. Reference documents are "
-        "optional. Written-answer questions (open text, action planning, short answer) "
-        "come with a rubric whose criterion weights are percentages."
+        "scenario domains and a target audience — no courses. KCM competencies and reference "
+        "documents are optional. Written-answer questions (open text, action planning, short "
+        "answer) come with a rubric whose criterion weights are percentages."
     )
 
     st.markdown("#### Scenario Setup")
@@ -471,6 +471,16 @@ with tab_scen:
     sc_areas = st.text_input(
         "Key learning areas (optional, comma-separated)",
         placeholder="e.g. Mediation, De-escalation", key="sc_areas")
+
+    st.markdown("#### Competency Focus (optional — area, themes and sub-themes together)")
+    sc_c1, sc_c2, sc_c3 = st.columns(3)
+    sc_comp_area = sc_c1.text_input("Competency Area", placeholder="e.g. Behavioural",
+                                    key="sc_comp_area")
+    sc_comp_themes = sc_c2.text_input("Competency Themes (comma-separated)",
+                                      placeholder="e.g. Decision Making", key="sc_comp_themes")
+    sc_comp_sub_themes = sc_c3.text_input("Competency Sub-Themes (comma-separated)",
+                                          placeholder="e.g. Logical Reasoning",
+                                          key="sc_comp_sub_themes")
 
     st.markdown("#### Configuration")
     s1, s2, s3 = st.columns(3)
@@ -524,6 +534,14 @@ with tab_scen:
         if missing:
             st.error(f"Required: {', '.join(missing)}.")
             st.stop()
+        sc_competency = {
+            'competency_area': sc_comp_area.strip(),
+            'competency_themes': sc_comp_themes.strip(),
+            'competency_sub_themes': sc_comp_sub_themes.strip(),
+        }
+        if any(sc_competency.values()) and not all(sc_competency.values()):
+            st.error("Competency area, themes and sub-themes must be filled in together.")
+            st.stop()
         if sum(sc_counts.values()) < 1:
             st.error("Request at least one question.")
             st.stop()
@@ -543,6 +561,7 @@ with tab_scen:
             'scenario_domains': sc_domains.strip(),
             'target_audience': sc_audience.strip(),
         }
+        sc_payload.update({k: v for k, v in sc_competency.items() if v})
         if len(sc_levels) == 1:
             sc_payload['difficulty'] = sc_levels[0]
         else:
