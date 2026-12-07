@@ -18,6 +18,7 @@ from .config import INTERACTIVE_COURSES_PATH
 from .storage import get_storage_service
 from . import tracing
 from .questions import normalize_assessment, balance_mcq_answer_positions, PROV_AI_GENERATED
+from .option_references import replace_option_references
 
 log_dir = Path("logs")
 log_dir.mkdir(exist_ok=True)
@@ -175,6 +176,14 @@ async def process_job(payload: Dict[str, Any]):
         #    a model can still return 1..n; rebasing here — before anything has read
         #    the assessment — is the last point at which the base can be settled
         #    without a client ever having seen the other one.
+        #
+        #    Option references in rationales ("Option 2 is correct") are
+        #    replaced with the option's text first — before the rebase and the
+        #    shuffle — so each is matched against the options exactly as the
+        #    model numbered them.
+        rewritten = replace_option_references(assessment)
+        if rewritten:
+            logger.info(f"[{job_id}] Replaced {rewritten} option reference(s) in rationales")
         assessment = normalize_assessment(
             assessment,
             default_provenance=PROV_AI_GENERATED,
