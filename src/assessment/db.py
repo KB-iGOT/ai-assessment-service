@@ -82,10 +82,12 @@ MIGRATIONS_SQL = [
       AND length(course_id) > length(user_id) + 1
       AND right(course_id, length(user_id) + 1) = '_' || user_id;
     """,
-    # One job per user per signature — the guarantee the deterministic id used
-    # to give for free. Partial, so rows without a signature are unaffected.
+    # A user may hold several jobs with the same signature: every force=true
+    # request creates a new job with its own UUID. So the lookup index is not
+    # unique, and the unique version an earlier build created is dropped.
+    "DROP INDEX IF EXISTS uq_assessments_signature_user;",
     """
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_assessments_signature_user
+    CREATE INDEX IF NOT EXISTS idx_assessments_signature_user
     ON interactive_assessments (signature, user_id)
     WHERE signature IS NOT NULL;
     """,
@@ -178,41 +180,21 @@ async def create_job(
     signature: Optional[str] = None,
 ) -> str:
     """
-    Insert a PENDING job, or reset an existing one with the same id to PENDING.
-
-    Returns the id of the job row actually written. That is `course_id` except
-    when a concurrent identical request (same `signature` and `user_id`) created
-    its row first: the unique index rejects the second insert, and that request
-    then resets and reuses the existing job — the same outcome as before job ids
-    were UUIDs, when both requests computed the same id and upserted one row.
+    Insert a PENDING job, or reset an existing one with the same id to PENDING
+    (regenerating a user's failed job reuses its id). Returns the job id.
     """
     async with get_pool().acquire() as conn:
-        try:
-            async with conn.transaction():
-                return await conn.fetchval("""
-                    INSERT INTO interactive_assessments
-                        (course_id, user_id, signature, status, metadata, updated_at)
-                    VALUES ($1, $2, $4, 'PENDING', $3, NOW())
-                    ON CONFLICT (course_id) DO UPDATE
-                    SET status = 'PENDING', user_id = EXCLUDED.user_id,
-                        signature = COALESCE(EXCLUDED.signature, interactive_assessments.signature),
-                        metadata = EXCLUDED.metadata, updated_at = NOW(), error_message = NULL
-                    RETURNING course_id
-                """, course_id, user_id, metadata, signature)
-        except asyncpg.UniqueViolationError:
-            if signature is None or user_id is None:
-                raise
-            async with conn.transaction():
-                existing = await conn.fetchval("""
-                    UPDATE interactive_assessments
-                    SET status = 'PENDING', metadata = $3, updated_at = NOW(), error_message = NULL
-                    WHERE signature = $1 AND user_id = $2
-                    RETURNING course_id
-                """, signature, user_id, metadata)
-            if existing is None:
-                raise
-            logger.info(f"[{existing}] Concurrent identical request — reusing job instead of {course_id}")
-            return existing
+        async with conn.transaction():
+            return await conn.fetchval("""
+                INSERT INTO interactive_assessments
+                    (course_id, user_id, signature, status, metadata, updated_at)
+                VALUES ($1, $2, $4, 'PENDING', $3, NOW())
+                ON CONFLICT (course_id) DO UPDATE
+                SET status = 'PENDING', user_id = EXCLUDED.user_id,
+                    signature = COALESCE(EXCLUDED.signature, interactive_assessments.signature),
+                    metadata = EXCLUDED.metadata, updated_at = NOW(), error_message = NULL
+                RETURNING course_id
+            """, course_id, user_id, metadata, signature)
 
 async def update_job_status(course_id: str, status: str, error: str | None = None):
     async with get_pool().acquire() as conn:
@@ -227,8 +209,8 @@ async def save_assessment_result(course_id: str, metadata: dict, assessment: dic
     """
     Store the freshly generated assessment. The same payload is written to
     `ai_original_data`, which is never modified afterwards — that is the copy
-    retained for audit. Version resets to 1 because a forced
-    regeneration replaces any previously edited content.
+    retained for audit. Version resets to 1 because a
+    regeneration under an existing id replaces any previously edited content.
     """
     async with get_pool().acquire() as conn:
         async with conn.transaction():
@@ -248,13 +230,14 @@ async def save_assessment_result(course_id: str, metadata: dict, assessment: dic
 async def find_own_job(signature: str, user_id: str) -> Optional[Dict[str, Any]]:
     """
     This user's job for this request signature, whatever its status — the
-    same-user cache lookup. At most one row matches (unique index on
-    `(signature, user_id)`).
+    same-user cache lookup. A user can hold several jobs with one signature
+    (each force=true request creates a new one), so the most recent is used.
     """
     async with get_pool().acquire() as conn:
         row = await conn.fetchrow("""
             SELECT * FROM interactive_assessments
             WHERE signature = $1 AND user_id = $2
+            ORDER BY updated_at DESC
             LIMIT 1
         """, signature, user_id)
         return dict(row) if row else None
@@ -301,27 +284,18 @@ async def create_completed_job(
 ) -> str:
     """
     Insert a cloned, already-completed job. A row that already exists for this
-    id — or, under a concurrent identical request, for this signature and user
-    — is left untouched, as before. Returns the id of the row that holds the
-    job, so the caller never hands out an id that was not stored.
+    id is left untouched, as before. Returns the job id.
     """
     async with get_pool().acquire() as conn:
         async with conn.transaction():
-            inserted = await conn.fetchval("""
+            await conn.execute("""
                 INSERT INTO interactive_assessments
                 (course_id, user_id, signature, status, metadata, assessment_data, ai_original_data,
                  token_usage, version, updated_at)
                 VALUES ($1, $2, $6, 'COMPLETED', $3, $4, $4, $5, 1, NOW())
-                ON CONFLICT DO NOTHING
-                RETURNING course_id
+                ON CONFLICT (course_id) DO NOTHING
             """, course_id, user_id, metadata, assessment, usage, signature)
-            if inserted is not None or signature is None:
-                return course_id
-            existing = await conn.fetchval("""
-                SELECT course_id FROM interactive_assessments
-                WHERE signature = $1 AND user_id = $2
-            """, signature, user_id)
-            return existing or course_id
+            return course_id
 
 
 # ==========================================================================

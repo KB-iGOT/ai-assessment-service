@@ -157,7 +157,7 @@ curl --location 'https://portal.uat.karmayogibharat.net/api/ai/assessments/v1/ge
 | `transcript_files` | file (repeated, multipart) | No | `.vtt`, `.txt`, `.pdf`, `.docx` | Transcripts. Every file here is treated as transcript content, whatever its format. Pass as repeated multipart file fields. |
 
 Uploads with any other extension are accepted but ignored: the job still runs, without that file's content.
-| `force` | boolean | No | `true`, `false` | `true` bypasses cache and forces a fresh generation. Default: `false`. |
+| `force` | boolean | No | `true`, `false` | `true` bypasses cache and forces a fresh generation. Each forced request returns a new `job_id`, even for identical inputs; earlier jobs are kept. Default: `false`. |
 
 #### Question Types
 

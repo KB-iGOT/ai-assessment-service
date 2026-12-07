@@ -224,16 +224,57 @@ def test_clone_falls_back_to_assessment_data_for_rows_without_ai_original(client
     assert client.post(URL, data=form()).json()["result"] == data
 
 
-def test_force_skips_cache_and_clone_and_keeps_the_job_id(client, fake_db, sent_events):
+def test_force_skips_cache_and_clone_and_creates_a_new_job(client, fake_db, sent_events):
     job_id, signature = queue(client, fake_db)
     sent_events.clear()
     fake_db.add_row(job_id, status="COMPLETED", signature=signature)
     fake_db.templates[signature] = {"course_id": "x"}
 
     body = client.post(URL, data=form(force="true")).json()
-    assert body["status"] == "PENDING" and body["job_id"] == job_id
-    assert len(sent_events) == 1
+    assert body["status"] == "PENDING"
+    # A forced request never overwrites the earlier job: it gets its own UUID.
+    assert is_uuid(body["job_id"]) and body["job_id"] != job_id
+    assert fake_db.created_jobs[-1]["job_id"] == body["job_id"]
+    # It still records the signature, so later non-forced requests match it.
+    assert fake_db.created_jobs[-1]["signature"] == signature
+    assert len(sent_events) == 1 and sent_events[0]["job_id"] == body["job_id"]
     assert fake_db.completed_jobs == []
+
+
+def test_force_does_not_look_up_existing_jobs(client, fake_db, monkeypatch):
+    import assessment.api as api
+
+    async def fail(*_args, **_kwargs):
+        raise AssertionError("force=true must not consult the cache")
+
+    monkeypatch.setattr(api, "find_own_job", fail)
+    monkeypatch.setattr(api, "get_assessment_status", fail)
+    monkeypatch.setattr(api, "find_template_by_signature", fail)
+
+    body = client.post(URL, data=form(force="true")).json()
+    assert body["status"] == "PENDING" and is_uuid(body["job_id"])
+
+
+def test_identical_forced_requests_each_get_their_own_job(client, fake_db, sent_events):
+    a = client.post(URL, data=form(force="true")).json()["job_id"]
+    b = client.post(URL, data=form(force="true")).json()["job_id"]
+    assert is_uuid(a) and is_uuid(b) and a != b
+    assert [j["job_id"] for j in fake_db.created_jobs] == [a, b]
+    assert fake_db.created_jobs[0]["signature"] == fake_db.created_jobs[1]["signature"]
+    assert [e["job_id"] for e in sent_events] == [a, b]
+
+
+def test_non_forced_request_after_force_returns_the_most_recent_job(client, fake_db, sent_events):
+    old_id, signature = queue(client, fake_db)
+    fake_db.add_row(old_id, status="COMPLETED", signature=signature)
+    forced_id = client.post(URL, data=form(force="true")).json()["job_id"]
+    fake_db.add_row(forced_id, status="COMPLETED", signature=signature)
+    sent_events.clear()
+
+    body = client.post(URL, data=form()).json()
+    assert body["message"] == "Assessment retrieved from cache"
+    assert body["job_id"] == forced_id
+    assert sent_events == []
 
 
 # --------------------------------------------------------------------------

@@ -380,19 +380,8 @@ async def generate_v1(
 
     # --- 3. Check Status (V2 Logic: Clone or Generate) ---
 
-    # A. Check if THIS user already has this job. Rows created before job ids
-    #    became UUIDs were keyed f"{signature}_{user_id}"; the direct lookup on
-    #    that id still finds one whose signature could not be backfilled.
-    existing_own = await find_own_job(signature, user_id)
-    if not existing_own:
-        legacy = await get_assessment_status(f"{signature}_{user_id}")
-        if legacy and _owns(legacy, user_id):
-            existing_own = legacy
-
-    # Each job gets an opaque UUID. A user's existing job for this signature
-    # keeps its id, so regenerating (force, or after a failure) replaces it in
-    # place exactly as it did when the id was derived from the signature.
-    user_job_id = existing_own["course_id"] if existing_own else str(uuid.uuid4())
+    # A. Check if THIS user already has this job (skipped when forced).
+    existing_own, user_job_id = await _resolve_job(signature, user_id, force)
 
     logger.info(f"[{user_job_id}] Generate request | user={user_id} | signature={signature} | type={assessment_type} | courses={c_ids} | questions={total_questions} | language={language} | difficulty={difficulty or difficulty_plan} | force={force}")
 
@@ -751,6 +740,36 @@ def _conflict_response(job_id: str, current_version: Optional[int]) -> JSONRespo
             "current_version": current_version,
         },
     )
+
+
+async def _resolve_job(signature: str, user_id: str, force: bool) -> Tuple[Optional[Dict], str]:
+    """
+    The user's existing job for this request signature (or None), and the job id
+    this request will use.
+
+    force=true skips the cache: every forced request is a new, independent job
+    with its own fresh UUID, even for identical inputs, so it never overwrites an
+    earlier job. It still records its signature, so later non-forced requests
+    can match it as usual.
+
+    Otherwise each new job gets an opaque UUID, and a user's existing job for
+    this signature keeps its id, so regenerating after a failure replaces it in
+    place exactly as it did when the id was derived from the signature. Rows
+    created before job ids became UUIDs were keyed f"{signature}_{user_id}"; the
+    direct lookup on that id still finds one whose signature could not be
+    backfilled.
+    """
+    if force:
+        return None, str(uuid.uuid4())
+
+    existing_own = await find_own_job(signature, user_id)
+    if not existing_own:
+        legacy = await get_assessment_status(f"{signature}_{user_id}")
+        if legacy and _owns(legacy, user_id):
+            existing_own = legacy
+
+    user_job_id = existing_own["course_id"] if existing_own else str(uuid.uuid4())
+    return existing_own, user_job_id
 
 
 def _owns(row: Dict, user_id: str) -> bool:

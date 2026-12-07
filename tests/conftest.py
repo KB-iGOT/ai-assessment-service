@@ -97,7 +97,8 @@ class FakeDB:
         return copy.deepcopy(row) if row else None
 
     async def find_own_job(self, signature, user_id):
-        for row in self.rows.values():
+        """Most recently added match first, like `ORDER BY updated_at DESC`."""
+        for row in reversed(list(self.rows.values())):
             if row.get("signature") == signature and row.get("user_id") == user_id:
                 return copy.deepcopy(row)
         return None

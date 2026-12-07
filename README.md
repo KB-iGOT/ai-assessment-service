@@ -356,7 +356,7 @@ All PostgreSQL interactions via `asyncpg` (async driver).
 
 - `create_job()` — inserts a new PENDING job (or resets one with the same id); returns the job id actually stored
 - `get_assessment_status()` — reads job status + result
-- `find_own_job()` — this user's job for a request signature (same-user cache)
+- `find_own_job()` — this user's most recent job for a request signature (same-user cache)
 - `find_template_by_signature()` — a completed job with the same signature from any user (clone source)
 - `save_assessment_result()` — writes completed assessment data
 - `update_job_status()` — updates status (IN_PROGRESS, FAILED, etc.)
@@ -604,7 +604,7 @@ Key form fields:
 | `language` | enum | ❌ | Default: `english`. Options: `hindi`, `tamil`, `telugu`, etc. |
 | `enable_blooms` | bool | ❌ | Default: `true`. Enable Bloom's distribution |
 | `blooms_config` | JSON | ❌ | `{"remember": 20, "understand": 30, ...}` — must sum to 100 |
-| `force` | bool | ❌ | `true` bypasses cache and forces new generation |
+| `force` | bool | ❌ | `true` bypasses cache and forces new generation. Every forced request creates a brand-new job with its own UUID, even for identical inputs, so it never overwrites an earlier job. It still records its `signature`, so later non-forced requests match it like any other job |
 | `files` | file | ✅* | PDF/VTT files (\*required for `standalone`) |
 
 **All `/generate` responses are `200 OK`** — branch on the `status` field, not the HTTP status code.
@@ -727,7 +727,7 @@ Two tables, both created by `db.py` at startup (`CREATE TABLE IF NOT EXISTS` plu
 | Column | Type | Description |
 |---|---|---|
 | `course_id` | TEXT PRIMARY KEY | **The job ID**, despite the column name — a random UUID (v4). Rows created before UUID ids keep their old `{base_id}_{param_hash}_{user_id}` id |
-| `signature` | TEXT | Request cache key `{base_id}_{param_hash}`, shared by identical requests from any user. Unique per `(signature, user_id)`. Backfilled at startup for legacy rows with a recorded owner |
+| `signature` | TEXT | Request cache key `{base_id}_{param_hash}`, shared by identical requests from any user. Not unique: each `force=true` request adds a new job, and lookups take the most recent match. Backfilled at startup for legacy rows with a recorded owner |
 | `user_id` | TEXT | Owner (from JWT). Nullable, for v1 compatibility |
 | `status` | TEXT | `PENDING` / `IN_PROGRESS` / `COMPLETED` / `FAILED` |
 | `created_at` | TIMESTAMP | Job creation time (timezone-naive) |
