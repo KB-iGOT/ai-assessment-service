@@ -3,7 +3,8 @@ Scenario assessment generation (`assessment_type = scenario`).
 
 A scenario assessment is generated from an assessment topic, one or more
 scenario domains and a target audience — never from courses — optionally
-grounded in uploaded reference documents. It uses six question types of its
+focused on KCM competencies (area, themes, sub-themes; see "Competency Focus"
+in the prompt) and optionally grounded in uploaded reference documents. It uses six question types of its
 own (see `questions.SCENARIO_BUCKETS`), and every written-answer question
 carries a criterion rubric whose weights are percentages, so marks can be set
 later without regenerating anything.
@@ -42,6 +43,7 @@ from collections import Counter, deque
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 from . import generator as gen
+from . import kcm
 from .batching import Batch, merge_batches, plan_batches, slice_blooms, summarize_for_dedup
 from .config import (
     BATCH_MAX_ATTEMPTS,
@@ -100,6 +102,11 @@ _TYPE_LABELS: Dict[str, str] = {
 _NO_CONTENT = (
     "None provided. Generate from the topic, scenario domains and target "
     "audience alone, following the Facts rule under SCENARIO RULES."
+)
+
+_NO_COMPETENCY = (
+    "None specified. Base the scenarios on the topic, scenario domains and "
+    "target audience."
 )
 
 
@@ -507,6 +514,7 @@ def build_scenario_prompt(
         ("{learning_areas}", inputs.get("learning_areas") or ""),
         ("{additional_instructions}", inputs.get("additional_instructions") or "None provided"),
         ("{content_context}", inputs.get("content_context") or _NO_CONTENT),
+        ("{competency_focus}", inputs.get("competency_focus") or _NO_COMPETENCY),
     ]
     for placeholder, value in structural + supplied:
         prompt = prompt.replace(placeholder, value)
@@ -563,6 +571,32 @@ def _clean_list(values: Optional[List[str]]) -> List[str]:
         if text and text.casefold() not in {v.casefold() for v in out}:
             out.append(text)
     return out
+
+
+def _competency_request(request: "gen.GenerationRequest") -> Optional[Dict[str, Any]]:
+    """The request's competency inputs, or None when it has none."""
+    area = " ".join(str(request.competency_area or "").split())
+    themes = kcm.split_names(request.competency_themes)
+    sub_themes = kcm.split_names(request.competency_sub_themes)
+    if not (area or themes or sub_themes):
+        return None
+    return {"competency_area": area, "competency_themes": themes,
+            "competency_sub_themes": sub_themes}
+
+
+def _competency_focus(competency: Optional[Dict[str, Any]], levels: List[str]) -> str:
+    """
+    The Competency Focus prompt section: the competency inputs and the matching
+    KCM descriptions, with behavioural indicators only for the difficulty levels
+    this assessment uses. Empty when the request has no competencies.
+    """
+    if not competency:
+        return ""
+    themes, sub_themes = competency["competency_themes"], competency["competency_sub_themes"]
+    return kcm.format_competency_focus(
+        competency["competency_area"] or None, themes, sub_themes,
+        kcm.match_entries(themes, sub_themes), levels=levels,
+    )
 
 
 async def _content_context(request: "gen.GenerationRequest") -> Tuple[str, Dict[str, bool]]:
@@ -704,6 +738,7 @@ def build_scenario_plan_prompt(inputs: Dict[str, Any], slots: List[Dict[str, Any
         ("{learning_areas}", inputs.get("learning_areas") or ""),
         ("{additional_instructions}", inputs.get("additional_instructions") or "None provided"),
         ("{content_context}", inputs.get("content_context") or _NO_CONTENT),
+        ("{competency_focus}", inputs.get("competency_focus") or _NO_COMPETENCY),
     ]
     for placeholder, value in structural + supplied:
         prompt = prompt.replace(placeholder, value)
@@ -964,8 +999,12 @@ def build_scenario_blueprint(
     input_language: str,
     time_limit: Optional[int],
     has_reference_content: bool,
+    competency: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """The blueprint, computed entirely from the request and the questions kept."""
+    """
+    The blueprint, computed entirely from the request and the questions kept.
+    `competency` (area, themes, sub-themes) is recorded when the request had one.
+    """
     all_questions = [q for qs in questions.values() for q in qs]
     produced = len(all_questions)
 
@@ -984,8 +1023,12 @@ def build_scenario_blueprint(
     difficulty.update((k, v) for k, v in found.items() if k not in difficulty)
     difficulty_level = describe_levels(difficulty) if difficulty else "unspecified"
 
-    source = ("the uploaded reference documents" if has_reference_content
-              else "the topic and scenario domains (no reference documents)")
+    if has_reference_content:
+        source = "the uploaded reference documents"
+    elif competency:
+        source = "the topic, scenario domains and KCM competency reference (no reference documents)"
+    else:
+        source = "the topic and scenario domains (no reference documents)"
     limit = int(time_limit) if time_limit else 0
     if limit > 0 and produced > 0:
         timing = (f"{limit} minute(s) for {produced} question(s) is "
@@ -995,7 +1038,7 @@ def build_scenario_blueprint(
         timing = (f"No time limit was configured for this assessment ({produced} "
                   f"question(s), {difficulty_level} difficulty); standard pacing applies.")
 
-    return {
+    blueprint = {
         "assessment_scope_summary": (
             f"Scenario assessment of {produced} question(s) on {assessment_topic} for "
             f"{target_audience}, at {difficulty_level} difficulty, authored in "
@@ -1014,6 +1057,9 @@ def build_scenario_blueprint(
         "prompt_version": SCENARIO_PROMPT_VERSION,
         "api_version": "api/v1",
     }
+    if competency:
+        blueprint["competency_focus"] = dict(competency)
+    return blueprint
 
 
 async def generate_scenario_assessment(
@@ -1052,9 +1098,11 @@ async def generate_scenario_assessment(
         levels=request.difficulty_levels or [request.difficulty_level or "intermediate"],
         distribution=request.difficulty_distribution,
     )
-    difficulty_level = describe_levels(plan_totals(difficulty_plan))
+    level_totals = plan_totals(difficulty_plan)
+    difficulty_level = describe_levels(level_totals)
     input_language = str(request.input_language or "English")
     learning_areas = _clean_list(request.topic_names)
+    competency = _competency_request(request)
 
     content_context, availability = await _content_context(request)
     metadata: Dict[str, Any] = {"courses": [], "content_availability": {}}
@@ -1080,6 +1128,7 @@ async def generate_scenario_assessment(
         "input_language": input_language,
         "additional_instructions": request.additional_instructions,
         "content_context": content_context,
+        "competency_focus": _competency_focus(competency, list(level_totals)),
     }
 
     domains_by_type = assign_domains(wanted, domains)
@@ -1142,6 +1191,7 @@ async def generate_scenario_assessment(
             input_language=input_language,
             time_limit=request.time_limit,
             has_reference_content=bool(content_context),
+            competency=competency,
         ),
         "questions": pool,
     }

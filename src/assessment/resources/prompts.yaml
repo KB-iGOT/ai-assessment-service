@@ -456,8 +456,9 @@ scenario_prompt_template: |
   1. Assessment Topic: {assessment_topic}
 
   2. Scenario Domains: {scenario_domains}
-     Every scenario is set in one of these domains. Section 9 assigns each
-     question its domain; set `scenario_domain` to exactly that domain string.
+     Every scenario is about one of these domains or topics — the issue or
+     situation the learner has to handle. Section 9 assigns each question its
+     domain; set `scenario_domain` to exactly that domain string.
 
   3. Target Audience: {target_audience}
      Write every scenario, role and expected answer for this audience — their
@@ -550,6 +551,21 @@ scenario_prompt_template: |
        at least one rubric criterion judges how that trade-off or sequencing
        is handled.
 
+  11. Competency Focus (KCM):
+     {competency_focus}
+     When competencies are given:
+     - Every question must require the learner to demonstrate at least one of
+       the listed sub-themes, through the decision or response it asks for —
+       not by naming or defining the competency.
+     - Spread the questions across the listed sub-themes as evenly as the
+       count allows.
+     - Use the behavioural indicators of the question's assigned difficulty
+       level (input 10) to decide what a strong response shows: the key,
+       reference answer, expected components and rubric criteria reward those
+       behaviours, and the distractors miss them.
+     - Never name the competency, sub-theme or indicator in the scenario,
+       question or options.
+
   ------------------------------------------------------------
   LANGUAGE GOVERNANCE RULES (NON-NEGOTIABLE)
   ------------------------------------------------------------
@@ -599,6 +615,8 @@ scenario_prompt_template: |
   - Never name or hint at the difficulty level anywhere in the question.
   - When key learning areas are provided (input 4), prioritise them across the
     questions.
+  - When competencies are provided (input 11), every question tests at least
+    one listed sub-theme, as input 11 describes.
 
   ------------------------------------------------------------
   QUESTION TYPE RULES
@@ -773,6 +791,8 @@ scenario_prompt_template: |
   - Every question's `scenario_domain` is exactly the domain section 9 assigns it.
   - Every question's `difficulty_level` is exactly the level section 9 assigns
     it, and the question meets that level's definition in input 10.
+  - When competencies are given (input 11), every question requires at least
+    one listed sub-theme, and none names it.
   - Every question has its own scenario, and no scenario repeats another.
   - Option indexes run 0,1,2,... and every answer key uses those values.
   - Every `correct_ranking` lists every option exactly once, most effective first.
@@ -836,6 +856,11 @@ scenario_plan_template: |
      {additional_instructions}
   6. Reference Content:
      {content_context}
+  7. Competency Focus (KCM):
+     {competency_focus}
+     When competencies are given, choose seeds whose situations give the
+     learner room to show those competencies, and spread the seeds across the
+     listed sub-themes.
 
   ------------------------------------------------------------
   SLOTS TO PLAN ({total_slots} in total)

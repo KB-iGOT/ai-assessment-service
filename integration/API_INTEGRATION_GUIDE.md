@@ -149,15 +149,16 @@ curl --location 'https://portal.uat.karmayogibharat.net/api/ai/assessments/v1/ge
 | `topic_names` | string | No | Comma-separated topic names | Restrict question generation to specific topics within the course. Leave blank to use all topics. |
 | `course_weightage` | JSON string | No | `{"<course_id>": <percent>, ...}` | Weightage per course when `assessment_type` is `comprehensive`. Values must sum to 100. Example: `{"do_1":60,"do_2":40}` |
 | `course_names` | string (repeated) | No | One value per field | Names matching the order of `course_ids`. Pass as repeated form fields. Used to populate history immediately without waiting for job completion. Example: `--form 'course_names="Foundations of Public Policy"' --form 'course_names="Ethics in Governance"'` |
-| `competency_area` | string | Yes* | Any valid KCM competency area | `*`Required when `assessment_type=competency`. e.g. `"Behavioural"` |
-| `competency_themes` | string (repeated) | Yes* | One value per field | `*`Required when `assessment_type=competency`. Pass as repeated form fields. e.g. `--form 'competency_themes="Service Orientation"' --form 'competency_themes="Decision Making"'` |
-| `competency_sub_themes` | string (repeated) | Yes* | One value per field | `*`Required when `assessment_type=competency`. Pass as repeated form fields. e.g. `--form 'competency_sub_themes="Citizen Centricity"' --form 'competency_sub_themes="Empathy"'` |
-| `additional_instructions` | string | No | Free text | Any extra instructions passed to the AI model (e.g. "focus on case studies", "avoid numerical questions"). |
+| `competency_area` | string | Yes* | Any valid KCM competency area | `*`Required when `assessment_type=competency`. Optional for `assessment_type=scenario`, where area, themes and sub-themes are given together. e.g. `"Behavioural"` |
+| `competency_themes` | string (repeated) | Yes* | One value per field | `*`Required when `assessment_type=competency`; optional for `scenario` (see `competency_area`). Pass as repeated form fields. e.g. `--form 'competency_themes="Service Orientation"' --form 'competency_themes="Decision Making"'` |
+| `competency_sub_themes` | string (repeated) | Yes* | One value per field | `*`Required when `assessment_type=competency`; optional for `scenario` (see `competency_area`). Pass as repeated form fields. e.g. `--form 'competency_sub_themes="Citizen Centricity"' --form 'competency_sub_themes="Empathy"'` || `additional_instructions` | string | No | Free text | Any extra instructions passed to the AI model (e.g. "focus on case studies", "avoid numerical questions"). |
 | `files` | file (repeated, multipart) | Yes* | `.pdf`, `.docx` | Supporting documents. Every file here is treated as document content. `*`For `assessment_type=standalone`, at least one of `course_ids`, `files` or `transcript_files` is required. Pass as repeated multipart file fields. Send transcripts in `transcript_files`, not here. |
 | `transcript_files` | file (repeated, multipart) | No | `.vtt`, `.txt`, `.pdf`, `.docx` | Transcripts. Every file here is treated as transcript content, whatever its format. Pass as repeated multipart file fields. |
 
 Uploads with any other extension are accepted but ignored: the job still runs, without that file's content.
-| `force` | boolean | No | `true`, `false` | `true` bypasses cache and forces a fresh generation. Default: `false`. |
+
+**Scenario assessments with competencies.** When `assessment_type=scenario` carries competencies (in addition to its usual topic, domains and audience), the matching KCM descriptions and behavioural indicators (for the difficulty levels requested) are given to the model, and every question is written to test at least one of the listed sub-themes. The blueprint records the request as `competency_focus`. Names are matched ignoring case, hyphens and `&`/`and`. If only some of area, themes and sub-themes are sent, or no theme or sub-theme matches the KCM dataset, the request is rejected with `400`.
+| `force` | boolean | No | `true`, `false` | `true` bypasses cache and forces a fresh generation. Each forced request returns a new `job_id`, even for identical inputs; earlier jobs are kept. Default: `false`. |
 
 #### Question Types
 
@@ -1007,11 +1008,17 @@ curl --location 'https://portal.uat.karmayogibharat.net/api/ai/assessments/v1/do
   --header 'Authorization: bearer <kong_jwt_credential>' \
   --output assessment.csv
 
-# CSV Basic (MCQ only, SR/Question/Option columns, TRUE/FALSE correctness, max 6 options)
+# CSV Basic (MCQ only, SR/Question/Option columns, TRUE/FALSE correctness)
 curl --location 'https://portal.uat.karmayogibharat.net/api/ai/assessments/v1/download/<job_id>?format=csv_basic' \
   --header 'x-authenticated-user-token: <keycloak_jwt>' \
   --header 'Authorization: bearer <kong_jwt_credential>' \
   --output assessment_basic.csv
+
+# CSV Basic New (all question types, QuestionNo/QuestionType/Question/Option columns, no QuestionTagging)
+curl --location 'https://portal.uat.karmayogibharat.net/api/ai/assessments/v1/download/<job_id>?format=csv_basic_new' \
+  --header 'x-authenticated-user-token: <keycloak_jwt>' \
+  --header 'Authorization: bearer <kong_jwt_credential>' \
+  --output assessment_basic_new.csv
 
 # JSON
 curl ... ?format=json --output assessment.json
@@ -1035,7 +1042,7 @@ curl --location 'https://portal.uat.karmayogibharat.net/apis/proxies/v8/ai/asses
 
 | Parameter | Required | Accepted Values | Description |
 |---|---|---|---|
-| `format` | Yes | `csv`, `csv_basic`, `json`, `pdf`, `docx` | Output file format. `csv_basic` includes MCQ questions only (single and multi-answer), with columns `SR`, `Question`, `Option1`–`Option6`, `IsOption1Correct`–`IsOption6Correct`. Correctness values are `TRUE`/`FALSE`. No `QuestionType` or `QuestionTagging` columns. |
+| `format` | Yes | `csv`, `csv_basic`, `csv_basic_new`, `json`, `pdf`, `docx` | Output file format. `csv_basic` includes MCQ questions only (single and multi-answer), with columns `SR`, `Question`, `Option1`–`OptionN`, `IsOption1Correct`–`IsOptionNCorrect` (N is at least 7, wider if a question has more options). Correctness values are `TRUE`/`FALSE`. No `QuestionType` or `QuestionTagging` columns. `csv_basic_new` includes every question type, with columns `QuestionNo`, `QuestionType`, `Question`, `Option1`–`OptionN`, `isOption1Correct`–`isOptionNCorrect` (no `QuestionTagging`): MCQ and True/False use `Yes`/`No`; MTF puts the left item in `OptionN` and the right item in `isOptionNCorrect`; FTB puts each answer in `OptionN` tagged `Blank1`, `Blank2`, … |
 
 #### Response
 

@@ -72,11 +72,13 @@ class FakeDB:
         self.force_conflict = False
 
     def add_row(self, job_id, *, user_id=USER_ID, status="COMPLETED", data=None,
-                version=1, metadata=None, ai_original=None, edited_at=None):
+                version=1, metadata=None, ai_original=None, edited_at=None,
+                signature=None):
         data = make_assessment() if data is None else data
         row = {
             "course_id": job_id,
             "job_id": job_id,
+            "signature": signature,
             "user_id": user_id,
             "status": status,
             "assessment_data": copy.deepcopy(data),
@@ -94,18 +96,27 @@ class FakeDB:
         row = self.rows.get(job_id)
         return copy.deepcopy(row) if row else None
 
-    async def find_job_by_prefix(self, prefix):
-        for key, row in self.templates.items():
-            if key.startswith(prefix):
+    async def find_own_job(self, signature, user_id):
+        """Most recently added match first, like `ORDER BY updated_at DESC`."""
+        for row in reversed(list(self.rows.values())):
+            if row.get("signature") == signature and row.get("user_id") == user_id:
                 return copy.deepcopy(row)
         return None
 
-    async def create_job(self, job_id, user_id=None, metadata=None):
-        self.created_jobs.append({"job_id": job_id, "user_id": user_id, "metadata": metadata})
+    async def find_template_by_signature(self, signature):
+        """`templates` is keyed by signature."""
+        row = self.templates.get(signature)
+        return copy.deepcopy(row) if row else None
 
-    async def create_completed_job(self, job_id, user_id, meta, data, usage):
-        self.completed_jobs.append({"job_id": job_id, "user_id": user_id,
-                                    "metadata": meta, "data": data, "usage": usage})
+    async def create_job(self, job_id, user_id=None, metadata=None, signature=None):
+        self.created_jobs.append({"job_id": job_id, "user_id": user_id,
+                                  "metadata": metadata, "signature": signature})
+        return job_id
+
+    async def create_completed_job(self, job_id, user_id, meta, data, usage, signature=None):
+        self.completed_jobs.append({"job_id": job_id, "user_id": user_id, "metadata": meta,
+                                    "data": data, "usage": usage, "signature": signature})
+        return job_id
 
     async def save_edited_assessment(self, job_id, user_id, expected_version, data, audit_rows):
         row = self.rows[job_id]
@@ -138,8 +149,8 @@ def fake_db(monkeypatch):
     import assessment.api as api
 
     db = FakeDB()
-    for name in ("get_assessment_status", "find_job_by_prefix", "create_job",
-                 "create_completed_job", "save_edited_assessment",
+    for name in ("get_assessment_status", "find_own_job", "find_template_by_signature",
+                 "create_job", "create_completed_job", "save_edited_assessment",
                  "get_user_assessments_history"):
         monkeypatch.setattr(api, name, getattr(db, name))
     return db

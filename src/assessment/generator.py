@@ -25,6 +25,7 @@ from .config import (
     QUESTION_BATCH_SIZE, BATCH_MAX_ATTEMPTS, ENABLE_QUESTION_BATCHING, TOPUP_MAX_ROUNDS,
     CASE_STUDY_MIN_LEVEL_PCT,
 )
+from . import kcm
 from .batching import Batch, apportion, merge_batches, plan_batches, summarize_for_dedup
 from .questions import new_question_id
 from .response_recovery import (
@@ -591,13 +592,9 @@ def _competency_only_context(
     """
     themes_list = _split_names(competency_themes)
     sub_themes_list = _split_names(competency_sub_themes)
-    matched = [
-        entry for entry in KCM_DESCRIPTIONS_FILE
-        if (
-            entry.get("Area", "").lower() in [t.lower() for t in themes_list] or
-            entry.get("Label", "").lower() in [s.lower() for s in sub_themes_list]
-        )
-    ]
+    # Shared with the scenario path and the API; ignores case and spelling
+    # variants such as "Self Awareness" / "Self-Awareness".
+    matched = kcm.match_entries(themes_list, sub_themes_list, KCM_DESCRIPTIONS_FILE)
     kcm_section = None
     if matched:
         kcm_content = "\n\n".join([

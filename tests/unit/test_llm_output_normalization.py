@@ -7,6 +7,7 @@ missing indexes, booleans for True/False answers, duplicate or missing ids,
 """
 
 import copy
+import uuid
 
 import pytest
 
@@ -203,6 +204,43 @@ def test_missing_ids_are_backfilled_by_type_and_position():
     data = {"questions": {BUCKET_MCQ: [{"question_text": "x"}, {"question_text": "y", "question_id": ""}]}}
     out = normalize_assessment(data)
     assert [q["question_id"] for q in out["questions"][BUCKET_MCQ]] == ["mcq_001", "mcq_002"]
+
+
+def is_q_uuid(qid):
+    if not qid.startswith("q_"):
+        return False
+    try:
+        return str(uuid.UUID(qid[2:])) == qid[2:]
+    except ValueError:
+        return False
+
+
+def test_new_question_id_is_q_prefixed_full_uuid():
+    ids = {qmod.new_question_id() for _ in range(50)}
+    assert len(ids) == 50 and all(is_q_uuid(qid) for qid in ids)
+
+
+def test_ingest_mints_a_uuid_id_for_every_question_whatever_the_llm_sent():
+    data = {
+        "questions": {
+            BUCKET_MCQ: [mcq("q_001"), mcq("q_001"), {"question_text": "no id"}],
+            BUCKET_FTB: [option_ftb("mcq_001")],
+        },
+        "question_order": ["q_001", "mcq_001"],
+    }
+    out = normalize_assessment(data, mint_question_ids=True)
+    ids = [q["question_id"] for b in (BUCKET_MCQ, BUCKET_FTB) for q in out["questions"][b]]
+    assert len(ids) == len(set(ids)) == 4
+    assert all(is_q_uuid(qid) for qid in ids)
+    # The LLM's order named the replaced ids; it is rebuilt in payload order.
+    assert out["question_order"] == ids
+    # The input is not mutated.
+    assert data["questions"][BUCKET_MCQ][0]["question_id"] == "q_001"
+
+
+def test_stored_assessments_keep_their_ids_without_the_flag():
+    data = {"questions": {BUCKET_MCQ: [mcq("q_001")]}}
+    assert normalize_assessment(data)["questions"][BUCKET_MCQ][0]["question_id"] == "q_001"
 
 
 def test_invalid_provenance_and_wrong_question_type_are_repaired():

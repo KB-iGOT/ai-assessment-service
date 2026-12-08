@@ -538,7 +538,7 @@ Note that `docker-compose.yml` builds **both** the `api` and `worker` services f
 | `GET` | `/audit/{job_id}` | Audit trail of all human changes |
 | `PUT` | `/update/{job_id}` | Owner-only whole-blob edit of assessment_data (legacy) |
 | `GET` | `/history` | All jobs by the authenticated user |
-| `GET` | `/download/{job_id}?format=` | `csv` / `csv_basic` / `json` / `pdf` / `docx` — all built from the persisted final assessment |
+| `GET` | `/download/{job_id}?format=` | `csv` / `csv_basic` / `csv_basic_new` / `json` / `pdf` / `docx` — all built from the persisted final assessment |
 
 All editing endpoints validate before writing, bump `version`, and record audit rows.
 
@@ -586,9 +586,9 @@ multipart/form-data fields:
   enable_blooms          → true | false
   blooms_config          → JSON: {"remember": 20, "understand": 30, "apply": 30, "analyze": 20}
   course_weightage       → JSON: {"do_A": 60, "do_B": 40}  (comprehensive only)
-  competency_area        → string (competency type only)
-  competency_themes      → comma-separated (competency type only)
-  competency_sub_themes  → comma-separated (competency type only)
+  competency_area        → string (competency type; optional for scenario)
+  competency_themes      → comma-separated (competency type; optional for scenario)
+  competency_sub_themes  → comma-separated (competency type; optional for scenario)
   time_limit             → minutes (optional)
   files                  → PDF/VTT uploads (standalone; or supplement for competency)
   force                  → true bypasses cache
