@@ -101,9 +101,9 @@ def format_competency_focus(
         f"Competency Area: {competency_area or 'Not specified'}",
         f"Competency Themes: {', '.join(split_names(themes)) or 'Not specified'}",
         f"Competency Sub-Themes: {', '.join(split_names(sub_themes)) or 'Not specified'}",
-        "",
-        "KCM reference for these competencies:",
     ]
+    if matched:
+        lines += ["", "KCM reference for these competencies:"]
     for entry in matched:
         lines.append(
             f"   * Sub-theme: {entry.get('Label')} | Theme: {entry.get('Area')} | "

@@ -151,12 +151,12 @@ def test_competency_fields_go_together(client, dropped):
     assert "must be given together" in response.json()["detail"]
 
 
-def test_competencies_that_match_nothing_are_rejected(client, sent_events):
+def test_competencies_that_match_nothing_in_kcm_are_accepted(client, sent_events):
     response = client.post(URL, data=form(**competency(competency_themes="Nonexistent theme",
                                                        competency_sub_themes="Nonexistent sub-theme")))
-    assert response.status_code == 400
-    assert "No KCM competency matches" in response.json()["detail"]
-    assert sent_events == []
+    assert response.status_code == 200
+    assert sent_events[0]["competency_themes"] == ["Nonexistent theme"]
+    assert sent_events[0]["competency_sub_themes"] == ["Nonexistent sub-theme"]
 
 
 def test_swagger_placeholder_competencies_count_as_none(signature_for, sent_events):

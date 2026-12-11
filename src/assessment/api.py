@@ -16,7 +16,6 @@ from .db import (
     find_template_by_signature, create_completed_job, get_user_assessments_history,
     save_edited_assessment, get_audit_trail,
 )
-from . import kcm
 from .config import INTERACTIVE_COURSES_PATH
 from .storage import get_storage_service
 from .exporters import generate_pdf, generate_docx
@@ -164,9 +163,8 @@ def _validate_scenario_competency(
 ) -> None:
     """
     A scenario request's optional competency focus. When any of area, themes
-    and sub-themes is given, all three are required, and at least one theme or
-    sub-theme must match the KCM dataset — the matched descriptions are what
-    the prompts are given.
+    and sub-themes is given, all three are required. They need not match the
+    KCM dataset — any matching descriptions are added to the prompts.
     """
     if not (competency_area or competency_themes or competency_sub_themes):
         return
@@ -175,11 +173,6 @@ def _validate_scenario_competency(
             status_code=400,
             detail="competency_area, competency_themes and competency_sub_themes must be given "
                    "together for a scenario assessment.",
-        )
-    if not kcm.match_entries(competency_themes, competency_sub_themes):
-        raise HTTPException(
-            status_code=400,
-            detail="No KCM competency matches the given competency_themes or competency_sub_themes.",
         )
 
 
