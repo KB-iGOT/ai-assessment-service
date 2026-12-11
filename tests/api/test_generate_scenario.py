@@ -151,6 +151,18 @@ def test_competency_fields_go_together(client, dropped):
     assert "must be given together" in response.json()["detail"]
 
 
+def test_competencies_accept_json_arrays(client, sent_events):
+    response = client.post(URL, data=form(**competency(
+        competency_themes='["Office Management", "Public Procurement (GFR)"]',
+        competency_sub_themes='["E-Office", "PEST (Political, Economic, Social, Technological) Consciousness"]',
+    )))
+    assert response.status_code == 200
+    assert sent_events[0]["competency_themes"] == ["Office Management", "Public Procurement (GFR)"]
+    assert sent_events[0]["competency_sub_themes"] == [
+        "E-Office", "PEST (Political, Economic, Social, Technological) Consciousness",
+    ]
+
+
 def test_competencies_that_match_nothing_in_kcm_are_accepted(client, sent_events):
     response = client.post(URL, data=form(**competency(competency_themes="Nonexistent theme",
                                                        competency_sub_themes="Nonexistent sub-theme")))
