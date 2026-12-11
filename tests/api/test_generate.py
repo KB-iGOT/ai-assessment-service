@@ -71,16 +71,6 @@ def test_competency_works_without_courses_or_files(client, fake_db, sent_events)
     assert sent_events[0]["competency_themes"] == ["Integrity", "Empathy"]
 
 
-def test_competency_accepts_json_array_themes_and_sub_themes(client, sent_events):
-    response = client.post(URL, data=competency_form(
-        competency_themes='["Office Management", "Public Procurement (GFR)"]',
-        competency_sub_themes='["E-Office", "xyz"]',
-    ))
-    assert response.status_code == 200
-    assert sent_events[0]["competency_themes"] == ["Office Management", "Public Procurement (GFR)"]
-    assert sent_events[0]["competency_sub_themes"] == ["E-Office", "xyz"]
-
-
 def test_unknown_question_type_is_rejected(client):
     response = client.post(URL, data=form(question_type_counts=json.dumps({"essay": 2})))
     assert response.status_code == 400

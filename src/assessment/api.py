@@ -250,8 +250,8 @@ async def generate_v1(
     course_weightage: Optional[str] = Form(None, description="JSON mapping course IDs to weightage % (Comprehensive Phase only)"),
     course_names: Optional[List[str]] = Form(None, description="Course names matching the order of course_ids. Pass as repeated fields or a single comma-separated value."),
     competency_area: Optional[str] = Form(None, description="Competency area (required for competency assessment type; optional for scenario type, given together with themes and sub-themes). e.g. 'Behavioural'"),
-    competency_themes: Optional[List[str]] = Form(None, description="Competency themes (required for competency type; optional for scenario type). Pass as repeated fields, a comma-separated value or a JSON array, e.g. [\"Office Management\", \"Public Procurement (GFR)\"]."),
-    competency_sub_themes: Optional[List[str]] = Form(None, description="Competency sub-themes (required for competency type; optional for scenario type). Pass as repeated fields, a comma-separated value or a JSON array; use a JSON array when a name contains a comma."),
+    competency_themes: Optional[List[str]] = Form(None, description="Competency themes (required for competency type; optional for scenario type). Pass as repeated fields or a single comma-separated value."),
+    competency_sub_themes: Optional[List[str]] = Form(None, description="Competency sub-themes (required for competency type; optional for scenario type). Pass as repeated fields or a single comma-separated value."),
     additional_instructions: Optional[str] = Form(""),
     assessment_topic: Optional[str] = Form(None, description="Overall subject of a scenario assessment (required for scenario type). e.g. 'Leadership and conflict management'"),
     scenario_domains: Optional[List[str]] = Form(None, description="Scenario domains/topics (required for scenario type, at least one). Pass as repeated fields, a comma-separated value or a JSON array."),
@@ -294,11 +294,8 @@ async def generate_v1(
         enable_blooms = False
 
     c_ids = _split_comma_values(course_ids)
-    # Repeated fields, comma-separated values or a JSON array. A JSON array keeps
-    # names that contain commas whole and avoids repeated fields, which some
-    # proxies cannot forward.
-    parsed_competency_themes = _split_form_list(competency_themes)
-    parsed_competency_sub_themes = _split_form_list(competency_sub_themes)
+    parsed_competency_themes = _split_comma_values(competency_themes)
+    parsed_competency_sub_themes = _split_comma_values(competency_sub_themes)
 
     if is_scenario:
         # Generated from the topic, domains and audience, optionally grounded
